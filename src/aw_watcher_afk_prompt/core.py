@@ -278,6 +278,11 @@ def _confirmed_return(events: list[aw_core.Event], window_events: list[aw_core.E
     return None
 
 
+# How far a not-afk event must outlast the newest afk event to say the user is
+# back: a heartbeat may land just after a lid closes, before the suspend.
+_OUTLIVED_MARGIN = datetime.timedelta(seconds=10)
+
+
 def is_currently_afk(events: list[aw_core.Event], stale_after: float = PRESENCE_TIMEOUT_SECONDS) -> bool:
     """Is the user away right now, as far as the feed can say?
 
@@ -296,7 +301,14 @@ def is_currently_afk(events: list[aw_core.Event], stale_after: float = PRESENCE_
         return False
     most_recent = events[-1]
     if is_afk(most_recent):
-        return True
+        # Newest by start is not necessarily newest: aw-watcher-lid writes a
+        # lid-closed event only once the lid opens again, so a finished closure
+        # starts after the afk feed's backdated not-afk event that outlived it.
+        afk_end = most_recent.timestamp + most_recent.duration
+        later = [e for e in events if not is_afk(e) and e.timestamp + e.duration > afk_end + _OUTLIVED_MARGIN]
+        if not later:
+            return True
+        most_recent = max(later, key=lambda e: e.timestamp + e.duration)
     end = most_recent.timestamp + most_recent.duration
     return (get_utc_now() - end).total_seconds() >= stale_after
 
@@ -419,6 +431,17 @@ class SeenEventsStore:
                 continue
 
         return False
+
+    def intervals(self) -> list[tuple[datetime.datetime, datetime.datetime]]:
+        """The (start, end) of every seen event."""
+        result = []
+        for value in self._seen.values():
+            try:
+                start = datetime.datetime.fromisoformat(value["timestamp"])
+                result.append((start, start + datetime.timedelta(seconds=value["duration"])))
+            except (KeyError, ValueError):
+                continue
+        return result
 
 
 class AWAfkPromptClient:
@@ -575,9 +598,19 @@ class AWAfkPromptClient:
                         failed_count += 1
                         break  # move on to the next activity
 
-        # Only mark original event as seen if ALL activities were posted successfully
+        # Only mark as seen if ALL activities were posted successfully.  Mark the
+        # span the activities cover, not just original_event: a live dialog hands
+        # in the period as it was when shown, and the answer runs on past its end.
         if failed_count == 0:
-            self.state.mark_event_as_seen(original_event)
+            start = min([original_event.timestamp] + [a.start_time for a in activities])
+            end = max(
+                [original_event.timestamp + original_event.duration]
+                + [
+                    a.start_time + datetime.timedelta(minutes=a.duration_minutes, seconds=a.duration_seconds)
+                    for a in activities
+                ]
+            )
+            self.state.mark_event_as_seen(aw_core.Event(None, start, end - start, dict(original_event.data)))
             logger.info(f"Successfully posted all {posted_count} split activities")
         else:
             logger.warning(
@@ -900,6 +933,8 @@ class AWAfkPromptState:
         # AFK-event starts for which we've already logged a gap-start advance, so a
         # still-pending gap doesn't re-log "Advancing gap start" at INFO every poll.
         self._logged_advances: set[datetime.datetime] = set()
+        # Starts of unanswered rests of answered gaps already logged at INFO.
+        self._logged_rests: set[datetime.datetime] = set()
 
     def has_event(self, new: aw_core.Event, overlap_thresh: float = 0.95) -> bool:
         """Check whether we have already posted an event that overlaps with the new event.
@@ -938,6 +973,23 @@ class AWAfkPromptState:
             if overlap / min_duration > overlap_thresh:
                 return True
         return False
+
+    def _unanswered_parts(self, gap: aw_core.Event) -> list[aw_core.Event]:
+        """The parts of ``gap`` that no seen event covers."""
+        seen = [(e.timestamp, e.timestamp + e.duration) for e in self.recent_events]
+        if self.seen_store:
+            seen += self.seen_store.intervals()
+        parts = []
+        cursor, gap_end = gap.timestamp, gap.timestamp + gap.duration
+        for start, end in sorted(seen):
+            if end <= cursor or start >= gap_end:
+                continue
+            if start > cursor:
+                parts.append(aw_core.Event(None, cursor, start - cursor, dict(gap.data)))
+            cursor = max(cursor, end)
+        if cursor < gap_end:
+            parts.append(aw_core.Event(None, cursor, gap_end - cursor, dict(gap.data)))
+        return parts
 
     def mark_event_as_seen(self, event: aw_core.Event) -> None:
         """Mark an event as seen (add to recent_events) to prevent re-prompting.
@@ -1029,7 +1081,34 @@ class AWAfkPromptState:
         # are the adjusted (shrunk) gaps and lie fully inside the raw gap, so the
         # overlap check still matches — and we avoid re-adjusting (and re-logging
         # "Advancing gap start") for gaps the user already answered, every poll.
-        pseudo_afk_events = [e for e in pseudo_afk_events if not self.has_event(e)]
+        # A gap counted as seen may still hold unanswered time beside the answered
+        # periods: when the return between two absences leaves no usable not-afk
+        # event, the second absence merges into the answered first one.
+        unseen = []
+        for gap in pseudo_afk_events:
+            if not self.has_event(gap):
+                unseen.append(gap)
+                continue
+            # Seen gaps were stored window-adjusted: the idle countdown before
+            # one is no unanswered part of it.
+            if window_events:
+                gap = adjust_gap_start_for_window_activity(gap, events, window_events)
+            for rest in self._unanswered_parts(gap):
+                if rest.duration.total_seconds() > durration_thresh:
+                    msg = (
+                        f"Gap {gap.timestamp.astimezone(LOCAL_TIMEZONE).strftime('%H:%M:%S')} is partly answered;"
+                        f" asking about the rest from {rest.timestamp.astimezone(LOCAL_TIMEZONE).strftime('%H:%M:%S')}"
+                    )
+                    if rest.timestamp in self._logged_rests:
+                        logger.debug(msg)
+                    else:
+                        logger.info(msg)
+                        self._logged_rests.add(rest.timestamp)
+                    unseen.append(rest)
+        if self._logged_rests:
+            horizon = max(self._logged_rests) - _LOGGED_ADVANCE_RETENTION
+            self._logged_rests = {t for t in self._logged_rests if t >= horizon}
+        pseudo_afk_events = unseen
         logger.debug(f"Gaps after filtering seen: {len(pseudo_afk_events)}")
 
         # If window events are provided, advance each gap's start past the idle

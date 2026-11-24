@@ -1,5 +1,6 @@
 # ruff: noqa: E501
 import datetime
+import logging
 
 import aw_core
 
@@ -1035,3 +1036,68 @@ def test_get_ongoing_afk_start_returns_none_when_no_not_afk_events():
     ]
     result = get_ongoing_afk_start([_tuple_to_event(t) for t in events])
     assert result is None
+
+
+def test_a_finished_lid_close_inside_a_live_not_afk_event_is_not_afk():
+    """Observed 2026-11-24: the lid was shut for 110s right after a resume and
+    opened again. aw-watcher-lid only writes that closed event once the lid
+    opens, so it starts *after* the afk feed's (backdated) not-afk event, which
+    went on growing. Sorted by start, the lid event came last and the user was
+    read as still away, for good: no prompt for the 44 minutes before it."""
+    events = [_recent(0, 540, NOT_AFK), _recent(290, 110, AFK)]
+    assert not is_currently_afk(events)
+    assert get_ongoing_afk_start(events) is None
+
+
+def test_a_lid_closed_right_now_is_afk():
+    """The lid watcher writes a zero-length closed event the moment the lid shuts,
+    and the afk feed may still get a heartbeat in a few seconds later, before
+    the machine suspends: that is no return."""
+    events = [_recent(55, 545, NOT_AFK), _recent(60, 0, AFK)]
+    assert is_currently_afk(events)
+
+
+def test_an_answered_part_of_a_gap_does_not_hide_the_rest():
+    """Observed 2026-11-24: the night (bedtime) and a tea break were answered at
+    04:58. The minute spent answering left only a zero-length not-afk event,
+    which is dropped, so the next sleep merged with the night into one gap. That
+    gap contained the answered periods and was taken as seen as a whole, so the
+    44 minutes after them were never asked about."""
+    events = [_tuple_to_event(t) for t in [(0, 60, NOT_AFK), (7460, 0, NOT_AFK), (10000, 100, NOT_AFK)]]
+    answered = [_tuple_to_event(t) for t in [(60, 7000, AFK), (7060, 400, AFK)]]
+    state = AWAfkPromptState(answered)
+    assert [_event_to_tuple(e) for e in state.get_unseen_afk_events(events, INF, 300)] == [(7460, 2540)]
+
+
+def test_a_short_unanswered_rest_of_a_gap_is_not_asked_about():
+    events = [_tuple_to_event(t) for t in [(0, 60, NOT_AFK), (10000, 100, NOT_AFK)]]
+    state = AWAfkPromptState([_tuple_to_event((60, 9800, AFK))])
+    assert list(state.get_unseen_afk_events(events, INF, 300)) == []
+
+
+def _answered_after_the_idle_countdown() -> tuple[AWAfkPromptState, list[aw_core.Event], list[aw_core.Event]]:
+    """An absence answered as it was asked about: from the end of the idle
+    countdown (180), since window activity shows the user was there until then."""
+    events = [_tuple_to_event(t) for t in [(0, 60, NOT_AFK), (180, 820, AFK), (1000, 100, NOT_AFK)]]
+    window_events = [_make_window_event(60, 110)]
+    state = AWAfkPromptState([])
+    (gap,) = state.get_unseen_afk_events(events, INF, 60, window_events=window_events)
+    assert _event_to_tuple(gap) == (180, 820)
+    state.mark_event_as_seen(gap)
+    return state, events, window_events
+
+
+def test_the_idle_countdown_before_an_answered_gap_is_not_asked_about():
+    """The answered gap was shrunk past the idle countdown; the countdown is not
+    an unanswered part of it."""
+    state, events, window_events = _answered_after_the_idle_countdown()
+    assert list(state.get_unseen_afk_events(events, INF, 60, window_events=window_events)) == []
+
+
+def test_a_partly_answered_gap_is_logged_once(caplog):
+    events = [_tuple_to_event(t) for t in [(0, 60, NOT_AFK), (7460, 0, NOT_AFK), (10000, 100, NOT_AFK)]]
+    state = AWAfkPromptState([_tuple_to_event((60, 7000, AFK))])
+    with caplog.at_level(logging.INFO, logger="aw_watcher_afk_prompt.core"):
+        for _ in range(3):
+            list(state.get_unseen_afk_events(events, INF, 300))
+    assert sum("partly answered" in r.getMessage() for r in caplog.records if r.levelno >= logging.INFO) == 1

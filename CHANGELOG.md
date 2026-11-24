@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An absence right after answering a prompt is no longer lost.** Answering takes only a minute, and that minute could leave nothing usable in the AFK feed, so the next absence merged with the one just answered and the whole stretch was taken as already answered. The part nobody answered for is now asked about on its own.
+- **Closing the lid briefly no longer silences the watcher until the next absence.** aw-watcher-lid records a lid closure only once the lid opens again, so the closure looked newer than the activity that followed it, and you were taken to be away for as long as you sat there.
 - **A split dialog left open no longer stops all further prompts.** It now auto-snoozes after `prompt_timeout` minutes without typing or clicking, like the ordinary prompt. What was in it is kept: the next prompt for that period says a split is waiting, and **Split** brings back the lines, times and locks, fitted to the period's final length. They are kept in memory only, so restarting the watcher loses them.
 - **Switching a split line to hours and back no longer changes its duration.** The field shows hours rounded to one decimal, and that rounded value was written back even when nothing was typed, shifting time between the lines.
 - **Times are no longer shown an hour off after the clocks change.** The watcher kept the UTC offset it was started with; it now follows daylight saving time (new dependency: `tzlocal`).

@@ -154,6 +154,42 @@ def test_post_split_events_marks_original_as_seen_on_success() -> None:
     assert client.state.has_event(original_event)
 
 
+def test_post_split_events_marks_the_answered_span_as_seen() -> None:
+    """A live dialog hands in the period as it was when shown: answered 20
+    minutes later, the activities run far past its end.  The whole answered
+    span must count as seen, or the rest of it is asked about again."""
+    mock_client = Mock()
+    mock_client.client_hostname = "test_host"
+    mock_client.get_buckets.return_value = {
+        "aw-watcher-afk_test_host": {"type": "afkstatus"},
+        "aw-watcher-afk-prompt_test_host": {"type": "afktask"},
+    }
+    mock_client.get_events.return_value = []
+    mock_client.insert_event = Mock()
+
+    client = AWAfkPromptClient(mock_client, enable_lid_events=False)
+
+    start = datetime(2025, 1, 15, 14, 0, 0, tzinfo=UTC)
+    shown = aw_core.Event(timestamp=start, duration=timedelta(minutes=5), data={"status": "afk"})
+    activities = [
+        ActivityLine("tea", start, 5, 0),
+        ActivityLine("boat", start + timedelta(minutes=5), 15, 0),
+    ]
+
+    client.post_split_events(shown, activities)
+
+    # The whole span merged into one gap, as the afk feed shows it once back.
+    events = [
+        aw_core.Event(
+            timestamp=start - timedelta(minutes=1), duration=timedelta(minutes=1), data={"status": "not-afk"}
+        ),
+        aw_core.Event(
+            timestamp=start + timedelta(minutes=20), duration=timedelta(minutes=1), data={"status": "not-afk"}
+        ),
+    ]
+    assert list(client.state.get_unseen_afk_events(events, 10**9, 60)) == []
+
+
 def test_post_split_events_does_not_mark_seen_on_partial_failure() -> None:
     """Test that original event is NOT marked as seen if any split event fails to post."""
     mock_client = Mock()
