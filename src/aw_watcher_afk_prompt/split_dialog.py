@@ -817,6 +817,7 @@ class ActivityLineWidget:
 
         self.hours_mode = False
         self._committing = False
+        self._committing_start = False
 
         # Duration input — minutes spinbox (default) or hours entry (toggled)
         # Both share column 2; only one is visible at a time.
@@ -877,8 +878,12 @@ class ActivityLineWidget:
         if self.is_first or start == self._shown_start:
             return True
         logger.debug(f"Activity {self.index} start time committed: '{start}'")
-        if self.on_change(field="start_time", value=start):
-            return True
+        self._committing_start = True
+        try:
+            if self.on_change(field="start_time", value=start):
+                return True
+        finally:
+            self._committing_start = False
         if revert:
             self.start_var.set(self._shown_start)
         return False
@@ -908,6 +913,27 @@ class ActivityLineWidget:
             return self.on_change(field="duration", value=minutes)
         finally:
             self._committing = False
+
+    def take_pending(self) -> tuple[str, str]:
+        """Put back the shown start time and duration over anything typed.
+
+        Returns what the fields held, for ``restore_pending``.
+        """
+        typed = (self.start_var.get(), self.hours_var.get() if self.hours_mode else self.duration_spinbox.get())
+        self.start_var.set(self._shown_start)
+        if self.hours_mode:
+            self._reset_hours_display()
+        else:
+            self._show_minutes(self._shown_minutes)
+        return typed
+
+    def restore_pending(self, typed: tuple[str, str]):
+        """Put back what ``take_pending`` took."""
+        self.start_var.set(typed[0])
+        if self.hours_mode:
+            self.hours_var.set(typed[1])
+        else:
+            self.duration_var.set(typed[1])
 
     def has_pending_duration(self) -> bool:
         """True if the visible duration field holds typed text not yet applied."""
@@ -1009,8 +1035,11 @@ class ActivityLineWidget:
 
         # Update values
         self.desc_var.set(activity.description)
+        # Nor a start time still being typed, or rejected, here.
+        keep_start = self.start_var.get() != self._shown_start and not self._committing_start
         start_str = format_time_local(activity.start_time, include_seconds=is_first)
-        self.start_var.set(start_str)
+        if not keep_start:
+            self.start_var.set(start_str)
         self._shown_start = start_str
         # Another line's change must not wipe a duration still being typed
         # here: keep the text, so it is applied when this field is committed.
@@ -1438,7 +1467,7 @@ class SplitActivityDialog(simpledialog.Dialog):
         for widget in self.activity_widgets:
             if widget.hours_mode:
                 typed = widget.hours_var.get()
-                ok = widget.commit_hours()
+                ok = widget.commit_hours(revert=False)
             else:
                 typed = widget.duration_spinbox.get()
                 ok = widget.commit_minutes(revert=False)
@@ -1446,10 +1475,22 @@ class SplitActivityDialog(simpledialog.Dialog):
                 rejected.append(typed)
         return rejected
 
+    def _commit_pending_before_redraw(self, title: str) -> bool:
+        """Commit values still being typed, before lines are redrawn or recalculated.
+
+        A rejected value is named in an error box titled ``title`` and left in
+        its field; returns False then, and the caller must change nothing.
+        """
+        rejected = self.commit_pending_starts() + self.commit_pending_durations()
+        if rejected:
+            tk.messagebox.showerror(title, f"Invalid value: {rejected[0]}")
+            return False
+        return True
+
     def add_activity_line(self):
         """Add a new activity line, preserving lock state of existing lines."""
-        self.commit_pending_starts()
-        self.commit_pending_durations()
+        if not self._commit_pending_before_redraw("Cannot Add Activity"):
+            return
         locked_states = [w.is_locked() for w in self.activity_widgets]
         locked_indices = {i for i, locked in enumerate(locked_states) if locked}
         # A locked line's duration must never change, so equal redistribution
@@ -1471,8 +1512,13 @@ class SplitActivityDialog(simpledialog.Dialog):
 
     def remove_activity_line(self, index: int):
         """Remove an activity line, preserving lock state of the remaining lines."""
-        self.commit_pending_starts()
-        self.commit_pending_durations()
+        # What is typed into the line being removed goes with it, unless the
+        # removal is refused.
+        target = self.activity_widgets[index]
+        typed = target.take_pending()
+        if not self._commit_pending_before_redraw("Cannot Remove Activity"):
+            target.restore_pending(typed)
+            return
         locked_states = [w.is_locked() for i, w in enumerate(self.activity_widgets) if i != index]
         self.activities = TimeCalculator.remove_activity(self.activities, index)
 
@@ -1492,9 +1538,7 @@ class SplitActivityDialog(simpledialog.Dialog):
 
     def distribute_equally(self):
         """Share the time equally among the lines that aren't locked."""
-        rejected = self.commit_pending_starts() + self.commit_pending_durations()
-        if rejected:
-            tk.messagebox.showerror("Cannot Distribute Time", f"Invalid value: {rejected[0]}")
+        if not self._commit_pending_before_redraw("Cannot Distribute Time"):
             return
         locked = {i for i, w in enumerate(self.activity_widgets) if w.is_locked()}
         try:

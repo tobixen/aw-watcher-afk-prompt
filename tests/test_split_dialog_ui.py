@@ -228,6 +228,29 @@ class TestStartTimeEditing:
         assert widget.start_var.get() == "0:300"
         assert dialog.validate() is False
 
+    def test_ok_keeps_an_invalid_time_when_another_line_commits_after_it(self, root, monkeypatch) -> None:
+        start = datetime(2026, 7, 6, 12, 0, tzinfo=LOCAL_TIMEZONE)
+        dialog = _make_dialog(root, num_activities=3, duration_minutes=60, start=start)
+        errors: list[str] = []
+        monkeypatch.setattr(tk.messagebox, "showerror", lambda title, msg: errors.append(msg))
+        dialog.activity_widgets[1].start_var.set("99:99")
+        dialog.activity_widgets[2].start_var.set("12:50")
+
+        assert dialog.validate() is False
+
+        assert "99:99" in errors[0]
+        assert dialog.activity_widgets[1].start_var.get() == "99:99"
+
+    def test_ok_applies_times_typed_on_two_lines(self, root) -> None:
+        start = datetime(2026, 7, 6, 12, 0, tzinfo=LOCAL_TIMEZONE)
+        dialog = _make_dialog(root, num_activities=3, duration_minutes=60, start=start)
+        dialog.activity_widgets[1].start_var.set("12:10")
+        dialog.activity_widgets[2].start_var.set("12:50")
+
+        assert dialog.validate() is True
+
+        assert [a.duration_minutes for a in dialog.activities] == [10, 40, 10]
+
     def test_move_over_twelve_hours_in_a_long_period(self, root) -> None:
         """08:30 -> 21:00 within a 08:00-23:00 period is the same day, not the
         day before (which is closer to the old start)."""
@@ -389,6 +412,19 @@ class TestMinutesEditing:
         assert dialog.validate() is False
         assert "abc" in errors[0]
         assert widget.duration_spinbox.get() == "abc"
+
+    def test_ok_with_invalid_hours_names_them_and_keeps_them(self, root, monkeypatch) -> None:
+        dialog = _make_dialog(root, num_activities=3, duration_minutes=60)
+        errors: list[str] = []
+        monkeypatch.setattr(tk.messagebox, "showerror", lambda title, msg: errors.append(msg))
+        widget = dialog.activity_widgets[0]
+        widget._toggle_unit_mode()
+        widget.hours_var.set("abc")
+
+        assert dialog.validate() is False
+
+        assert "abc" in errors[0]
+        assert widget.hours_var.get() == "abc"
 
     def test_ok_applies_hours_still_being_typed(self, root) -> None:
         """A click on OK causes no FocusOut in the hours field either."""
@@ -577,3 +613,92 @@ class TestHoursMode:
         widget.commit_hours()
 
         assert [a.duration_minutes for a in dialog.activities] == before
+
+
+class TestPlusAndMinusWithPendingInput:
+    """The "+" and "−" buttons redraw every line, so a rejected value still being typed
+    must stop them, as it stops "Distribute equally" and OK (regression: it
+    was dropped without a word)."""
+
+    def _errors(self, monkeypatch) -> list[str]:
+        errors: list[str] = []
+        monkeypatch.setattr(tk.messagebox, "showerror", lambda title, msg: errors.append(msg))
+        return errors
+
+    def test_plus_names_an_invalid_start_time_and_keeps_it(self, root, monkeypatch) -> None:
+        dialog = _make_dialog(root, num_activities=3, duration_minutes=60)
+        errors = self._errors(monkeypatch)
+        before = list(dialog.activities)
+        dialog.activity_widgets[1].start_var.set("99:99")
+
+        dialog.add_activity_line()
+
+        assert dialog.activities == before
+        assert len(dialog.activity_widgets) == 3
+        assert "99:99" in errors[0]
+        assert dialog.activity_widgets[1].start_var.get() == "99:99"
+
+    def test_plus_names_invalid_minutes_and_keeps_them(self, root, monkeypatch) -> None:
+        dialog = _make_dialog(root, num_activities=3, duration_minutes=60)
+        errors = self._errors(monkeypatch)
+        before = list(dialog.activities)
+        _type_minutes(dialog.activity_widgets[0], "abc")
+
+        dialog.add_activity_line()
+
+        assert dialog.activities == before
+        assert len(dialog.activity_widgets) == 3
+        assert "abc" in errors[0]
+        assert dialog.activity_widgets[0].duration_spinbox.get() == "abc"
+
+    def test_minus_names_an_invalid_start_time_and_keeps_it(self, root, monkeypatch) -> None:
+        dialog = _make_dialog(root, num_activities=3, duration_minutes=60)
+        errors = self._errors(monkeypatch)
+        before = list(dialog.activities)
+        dialog.activity_widgets[1].start_var.set("99:99")
+
+        dialog.remove_activity_line(2)
+
+        assert dialog.activities == before
+        assert len(dialog.activity_widgets) == 3
+        assert "99:99" in errors[0]
+        assert dialog.activity_widgets[1].start_var.get() == "99:99"
+
+    def test_minus_names_invalid_hours_and_keeps_them(self, root, monkeypatch) -> None:
+        dialog = _make_dialog(root, num_activities=3, duration_minutes=60)
+        errors = self._errors(monkeypatch)
+        before = list(dialog.activities)
+        widget = dialog.activity_widgets[0]
+        widget._toggle_unit_mode()
+        widget.hours_var.set("abc")
+
+        dialog.remove_activity_line(2)
+
+        assert dialog.activities == before
+        assert len(dialog.activity_widgets) == 3
+        assert "abc" in errors[0]
+        assert dialog.activity_widgets[0].hours_var.get() == "abc"
+
+    def test_a_refused_minus_keeps_what_the_line_holds(self, root, monkeypatch) -> None:
+        dialog = _make_dialog(root, num_activities=3, duration_minutes=60)
+        self._errors(monkeypatch)
+        _type_minutes(dialog.activity_widgets[0], "abc")
+        _type_minutes(dialog.activity_widgets[2], "30")
+
+        dialog.remove_activity_line(2)
+
+        assert len(dialog.activity_widgets) == 3
+        assert dialog.activity_widgets[2].duration_spinbox.get() == "30"
+
+    def test_minus_drops_the_removed_lines_own_invalid_value(self, root, monkeypatch) -> None:
+        """What is typed into the line being removed goes with it."""
+        dialog = _make_dialog(root, num_activities=3, duration_minutes=60)
+        errors = self._errors(monkeypatch)
+        dialog.activity_widgets[1].start_var.set("99:99")
+        _type_minutes(dialog.activity_widgets[1], "abc")
+
+        dialog.remove_activity_line(1)
+
+        assert errors == []
+        assert len(dialog.activity_widgets) == 2
+        assert sum(a.duration_minutes for a in dialog.activities) == 60

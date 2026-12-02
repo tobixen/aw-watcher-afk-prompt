@@ -69,11 +69,16 @@ This document tracks planned improvements, known issues, and future work for the
   - Consider migration path
 
 ### Split dialog: pending input
-- [ ] "+" and "−" silently drop a rejected start time or duration
-  - `add_activity_line` and `remove_activity_line` ignore what
-    `commit_pending_starts()` and `commit_pending_durations()` return, then
-    redraw over the typed text.
-  - Fix: show the error and stop, as `distribute_equally` does.
+- [x] "+" and "−" silently dropped a rejected start time or duration
+  - They now name it and stop, as "Distribute equally" and OK do; "−" drops
+    only what was typed into the line it removes.  A rejected hours value is
+    also left in its field for OK and "Distribute equally" to name, instead
+    of being put back.
+- [x] A start time still being typed was lost when another line's start was
+      committed first
+  - Committing a start rewrote every line's start field, so on OK a second
+    typed time was dropped, and a rejected one replaced while the error box
+    still named it.  A start being typed is now kept, like a duration.
 
 ### Split Feature Enhancements
 - [ ] Start times can't be typed back under a 12-hour locale
