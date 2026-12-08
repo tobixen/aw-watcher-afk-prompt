@@ -198,6 +198,7 @@ class TestStartTimeEditing:
 
         assert dialog.activities[1].start_time == datetime(2026, 10, 6, 0, 30, tzinfo=LOCAL_TIMEZONE)
 
+    @pytest.mark.maps_window
     def test_enter_commits_without_reaching_ok(self, root) -> None:
         """<Return> in a start field must not fall through to the dialog's OK."""
         start = datetime(2026, 7, 6, 12, 0, tzinfo=LOCAL_TIMEZONE)
@@ -321,6 +322,7 @@ class TestMinutesEditing:
         assert dialog.activities == before
         assert widget.duration_spinbox.get() == "20"
 
+    @pytest.mark.maps_window
     def test_enter_commits(self, root) -> None:
         dialog = _make_dialog(root, num_activities=3, duration_minutes=60)
         widget = dialog.activity_widgets[0]
@@ -333,6 +335,7 @@ class TestMinutesEditing:
 
         assert dialog.activities[0].duration_minutes == 30
 
+    @pytest.mark.maps_window
     def test_enter_does_not_reach_ok(self, root) -> None:
         """Enter only commits; reaching OK as well would close the dialog
         over a value it just rejected."""
@@ -457,6 +460,7 @@ class TestMinutesEditing:
         assert widget.hours_var.get() == "0.5"
 
 
+@pytest.mark.maps_window
 class TestClickOnAButton:
     """A click on a ttk button takes the focus on press, before its command
     runs, so the field being typed in sees a FocusOut first.  That must not

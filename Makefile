@@ -64,8 +64,15 @@ install-all: install enable-service
 	@echo ""
 	@echo "Note: Wayland users should also run: make setup-wayland"
 
-test:  ## Run tests
-	python -m pytest tests/ -v
+test:  ## Run tests (under xvfb-run when available, keeping Tk windows off screen)
+	@if command -v xvfb-run >/dev/null 2>&1; then \
+		echo "Running tests under xvfb-run"; \
+		xvfb-run -a python -m pytest tests/ -v; \
+	else \
+		echo "xvfb-run not found: leaving out the tests that map a window" \
+			"(install xvfb-run, as CI does, to run them off screen)" >&2; \
+		python -m pytest tests/ -v -m "not maps_window"; \
+	fi
 
 lint:  ## Run ruff linter and formatter check
 	python -m ruff check .

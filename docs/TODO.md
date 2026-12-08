@@ -97,19 +97,6 @@ This document tracks planned improvements, known issues, and future work for the
   - Delete key to remove activity
 
 ### Testing & Quality
-- [ ] `make test` draws real Tk windows on the developer's display
-  - The `nonmodal` fixture in test_dialog_ui.py:35 stubs `deiconify` to prevent
-    exactly this, and the stub does nothing: `tkinter.Wm.deiconify` *is*
-    `tkinter.Wm.wm_deiconify` (an in-class alias), and `simpledialog` calls
-    `w.wm_deiconify()` from `_place_window`, which no attribute set on the
-    subclass shadows. Patch `wm_deiconify` instead.
-  - So it is `AWAfkPromptDialog`, i.e. test_dialog_ui.py itself, that flashes —
-    every dialog it constructs. test_split_dialog_ui.py and test_widgets.py do
-    create a root per test but withdraw it, and bypass `Dialog.__init__`
-    entirely, so they map nothing.
-  - CI already avoids the whole question with `xvfb-run`
-    (.github/workflows/ci.yml:34) while `make test` (Makefile:68) does not.
-    `make test` should use `xvfb-run` when available and say so when it is not.
 - [ ] Add integration tests with real ActivityWatch server
   - Currently only unit tests and mocked integration tests
 - [ ] Add UI automation tests

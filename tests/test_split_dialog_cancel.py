@@ -49,10 +49,11 @@ def cancelled(monkeypatch) -> list[int]:
     window_ids: list[int] = []
 
     def cancel_instead_of_waiting(self, *a, **kw) -> None:  # noqa: ARG001
+        assert self.wm_state() == "withdrawn", "the dialog was shown on screen"
         window_ids.append(self.winfo_id())
         self.cancel()
 
-    for name in ("wait_visibility", "grab_set", "deiconify"):
+    for name in ("wait_visibility", "grab_set", "wm_deiconify"):
         monkeypatch.setattr(SplitActivityDialog, name, lambda self, *a, **kw: None)  # noqa: ARG005
     monkeypatch.setattr(SplitActivityDialog, "wait_window", cancel_instead_of_waiting)
     return window_ids
@@ -96,7 +97,7 @@ def test_a_dialog_that_fails_to_build_leaves_no_window(root, monkeypatch) -> Non
         window_ids.append(self.winfo_id())
         raise RuntimeError("body blew up")
 
-    for name in ("wait_visibility", "grab_set", "deiconify"):
+    for name in ("wait_visibility", "grab_set", "wm_deiconify"):
         monkeypatch.setattr(SplitActivityDialog, name, lambda self, *a, **kw: None)  # noqa: ARG005
     monkeypatch.setattr(SplitActivityDialog, "body", boom)
 

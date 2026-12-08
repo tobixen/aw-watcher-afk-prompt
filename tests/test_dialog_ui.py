@@ -29,10 +29,13 @@ from datetime import UTC, datetime, timedelta
 def nonmodal(monkeypatch):
     """Make AWAfkPromptDialog constructible without entering the modal loop.
 
-    ``deiconify`` is stubbed too, so a test run never flashes dialogs onto the
-    screen of whoever is running the tests.
+    ``wm_deiconify`` is stubbed too, so a test run never flashes dialogs onto
+    the screen of whoever is running the tests.  It must be that name:
+    simpledialog calls ``wm_deiconify`` from ``_place_window``, and
+    ``deiconify`` is only an alias of it in ``tkinter.Wm``, so stubbing the
+    alias leaves that call untouched.
     """
-    for name in ("wait_visibility", "grab_set", "wait_window", "deiconify"):
+    for name in ("wait_visibility", "grab_set", "wait_window", "wm_deiconify"):
         monkeypatch.setattr(aw_dialog.AWAfkPromptDialog, name, lambda self, *a, **kw: None)  # noqa: ARG005
     created: list[aw_dialog.AWAfkPromptDialog] = []
     yield created
@@ -52,6 +55,16 @@ def _make_dialog(created, **kwargs) -> aw_dialog.AWAfkPromptDialog:
     dialog = aw_dialog.AWAfkPromptDialog(**kwargs)
     created.append(dialog)
     return dialog
+
+
+class TestNonmodalFixture:
+    """The fixture itself must keep test dialogs off the developer's screen."""
+
+    def test_dialog_is_never_shown(self, nonmodal) -> None:
+        # simpledialog shows the window via ``wm_deiconify`` in
+        # ``_place_window``; stubbing only the ``deiconify`` alias misses it.
+        dialog = _make_dialog(nonmodal)
+        assert dialog.wm_state() == "withdrawn"
 
 
 class TestQueueText:
