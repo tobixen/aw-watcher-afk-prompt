@@ -2,6 +2,7 @@
 import argparse
 import datetime
 import faulthandler
+import locale
 import signal
 import time
 from collections.abc import Callable, Iterable
@@ -708,8 +709,22 @@ def get_state_retries(
     raise AWAfkPromptError("Could not get a connection to the server.")
 
 
+def use_user_time_locale() -> None:
+    """Show and read times the way the user's locale writes them.
+
+    Python starts in the C locale, so without this every time is shown in
+    24-hour form whatever LC_TIME or LANG says.  Only LC_TIME is taken over,
+    so number parsing and the like stay unaffected.
+    """
+    try:
+        locale.setlocale(locale.LC_TIME, "")
+    except locale.Error:
+        logger.warning("Cannot use the user's time locale; times are shown in 24-hour form.")
+
+
 def main() -> None:
     enable_stack_dumps()
+    use_user_time_locale()
     # Load config from file (falls back to defaults if file doesn't exist)
     config = load_config()
 

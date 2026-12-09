@@ -927,3 +927,18 @@ class TestStillAfkCheckIsPeriodSpecific:
         state.get_ongoing_afk_event = MagicMock(return_value=None)
 
         assert check() is False
+
+
+def test_use_user_time_locale_sets_lc_time_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    monkeypatch.setattr(main.locale, "setlocale", lambda category, value=None: calls.append((category, value)))
+    main.use_user_time_locale()
+    assert calls == [(main.locale.LC_TIME, "")]
+
+
+def test_use_user_time_locale_survives_a_broken_locale(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(category: int, value: str | None = None) -> str:
+        raise main.locale.Error("unsupported locale setting")
+
+    monkeypatch.setattr(main.locale, "setlocale", broken)
+    main.use_user_time_locale()  # must not raise
