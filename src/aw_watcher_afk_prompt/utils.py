@@ -140,3 +140,22 @@ def format_time_local(dt: datetime.datetime, include_seconds: bool = False) -> s
         return local_dt.strftime("%H:%M:%S")
     else:
         return local_dt.strftime("%H:%M")
+
+
+def parse_time_local(text: str) -> datetime.time:
+    """Parse a time of day as typed or shown by :func:`format_time_local`.
+
+    Accepts 24-hour ``HH:MM`` as well as the 12-hour form with the locale's
+    AM/PM marker (``2:30 PM``, ``2:30pm``), case-insensitively, whatever
+    clock the locale prefers.
+
+    Raises:
+        ValueError: if the text is not a time of day in either form.
+    """
+    text = text.strip()
+    for fmt in ("%H:%M", "%I:%M %p", "%I:%M%p"):
+        try:
+            return datetime.datetime.strptime(text, fmt).time()
+        except ValueError:
+            continue
+    raise ValueError(f"not a time of day: {text!r}")

@@ -37,7 +37,7 @@ Currently, when a user returns from an extended AFK period during which they per
 **Acceptance Criteria**:
 - Each line displays:
   - Activity description (text entry field)
-  - Start time (HH:MM format, read-only for first line, editable for others)
+  - Start time (HH:MM, or e.g. 2:30 PM under a 12-hour locale; either form can be typed; read-only for first line, editable for others)
   - Duration in minutes (numeric input, editable)
 - First line's start time is fixed to the AFK period's start time (not editable)
 - All other fields are editable

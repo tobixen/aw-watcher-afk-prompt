@@ -15,6 +15,7 @@ from aw_watcher_afk_prompt.utils import (
     format_age,
     format_duration,
     format_time_local,
+    parse_time_local,
 )
 
 
@@ -105,6 +106,42 @@ class TestFormatTimeLocal:
         is_12h_1 = "AM" in result1 or "PM" in result1
         is_12h_2 = "AM" in result2 or "PM" in result2
         assert is_12h_1 == is_12h_2
+
+
+class TestParseTimeLocal:
+    """parse_time_local reads back what format_time_local shows, in either clock."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("14:30", (14, 30)),
+            ("00:30", (0, 30)),
+            ("7:05", (7, 5)),
+            ("2:30 PM", (14, 30)),
+            ("2:30 pm", (14, 30)),
+            ("2:30PM", (14, 30)),
+            (" 02:30  Am ", (2, 30)),
+            ("12:15 AM", (0, 15)),
+            ("12:15 PM", (12, 15)),
+        ],
+    )
+    def test_parses(self, text, expected) -> None:
+        parsed = parse_time_local(text)
+        assert (parsed.hour, parsed.minute) == expected
+
+    @pytest.mark.parametrize("text", ["", "1430", "0:300", "24:00", "13:30 PM", "0:30 AM", "2:30 XM", "2:30:15"])
+    def test_rejects(self, text) -> None:
+        with pytest.raises(ValueError):
+            parse_time_local(text)
+
+    @pytest.mark.parametrize("t_fmt", ["%H:%M:%S", "%I:%M:%S %p"])
+    def test_round_trips_format_time_local(self, monkeypatch, t_fmt) -> None:
+        """Whatever clock the locale prefers, the shown time parses back."""
+        monkeypatch.setattr("locale.nl_langinfo", lambda item: t_fmt)
+        for hour in (0, 9, 12, 21):
+            dt = datetime(2025, 1, 15, hour, 7, tzinfo=LOCAL_TIMEZONE)
+            parsed = parse_time_local(format_time_local(dt))
+            assert (parsed.hour, parsed.minute) == (hour, 7)
 
 
 class TestFormatDuration:

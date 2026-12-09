@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from tkinter import simpledialog, ttk
 
-from aw_watcher_afk_prompt.utils import LOCAL_TIMEZONE, format_time_local
+from aw_watcher_afk_prompt.utils import LOCAL_TIMEZONE, format_time_local, parse_time_local
 from aw_watcher_afk_prompt.widgets import EnhancedEntry, flush_closed_windows
 
 logger = logging.getLogger(__name__)
@@ -1383,25 +1383,15 @@ class SplitActivityDialog(simpledialog.Dialog):
                     widget.update_from_activity(activity, i == 0)
 
             elif field == "start_time":
-                # Parse start time string (HH:MM format) and adjust
+                # Parse start time string (HH:MM or the 12-hour form shown) and adjust
                 if changed_index == 0:
                     # First activity start time is not editable
                     logger.warning("Cannot edit start time of first activity")
                     return False
 
                 try:
-                    # Parse HH:MM format
-                    parts = value.split(":")
-                    if len(parts) != 2:
-                        logger.warning(f"Invalid start time format: {value}")
-                        return False
-
-                    hours = int(parts[0])
-                    minutes = int(parts[1])
-
-                    if hours < 0 or hours > 23 or minutes < 0 or minutes > 59:
-                        logger.warning(f"Invalid time values: {hours}:{minutes}")
-                        return False
+                    typed = parse_time_local(value)
+                    hours, minutes = typed.hour, typed.minute
 
                     # The widget displays times in local timezone (format_time_local),
                     # so the user-entered hour/minute are in local time.  Only the

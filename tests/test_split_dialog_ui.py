@@ -179,6 +179,16 @@ class TestStartTimeEditing:
 
         assert dialog.activities[1].start_time == start + timedelta(minutes=40)
 
+    def test_commit_applies_a_12_hour_time(self, root) -> None:
+        """Under a 12-hour locale the field shows "1:20 PM"; typed back, it works."""
+        start = datetime(2026, 7, 6, 13, 0, tzinfo=LOCAL_TIMEZONE)
+        dialog = _make_dialog(root, num_activities=2, duration_minutes=60, start=start)
+
+        self._type(dialog.activity_widgets[1], "1:40 pm")
+        dialog.activity_widgets[1].commit_start()
+
+        assert dialog.activities[1].start_time == start + timedelta(minutes=40)
+
     def test_invalid_time_is_reverted_on_commit(self, root) -> None:
         dialog = _make_dialog(root, num_activities=2, duration_minutes=60)
         shown = dialog.activity_widgets[1].start_var.get()

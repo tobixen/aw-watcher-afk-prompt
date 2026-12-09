@@ -81,10 +81,12 @@ This document tracks planned improvements, known issues, and future work for the
     still named it.  A start being typed is now kept, like a duration.
 
 ### Split Feature Enhancements
-- [ ] Start times can't be typed back under a 12-hour locale
+- [x] Start times can't be typed back under a 12-hour locale
   - `format_time_local` shows e.g. "2:30 PM" where the locale prefers 12-hour
     time, but the start-time field only parses `HH:MM`, so an edited time in
     that format is rejected.  Parse what is displayed (or always display 24 h).
+  - `parse_time_local` (utils.py) now takes both `HH:MM` and the 12-hour form
+    with the locale's AM/PM, case-insensitively, whatever the locale prefers.
 - [ ] Add preset split templates
   - Common patterns like "lunch + walk" or "meeting + email"
   - User-defined templates
