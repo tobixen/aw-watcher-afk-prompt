@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from tkinter import simpledialog, ttk
 
 from aw_watcher_afk_prompt.utils import LOCAL_TIMEZONE, format_time_local, parse_time_local
-from aw_watcher_afk_prompt.widgets import EnhancedEntry, flush_closed_windows
+from aw_watcher_afk_prompt.widgets import EnhancedEntry, PointerMonitorPlacement, flush_closed_windows
 
 logger = logging.getLogger(__name__)
 
@@ -1122,7 +1122,7 @@ def fit_draft(draft: list[ActivityLine], afk_start: datetime, afk_duration_secon
     return TimeCalculator.split_equal(afk_start, afk_duration_seconds, len(draft), [a.description for a in draft])
 
 
-class SplitActivityDialog(simpledialog.Dialog):
+class SplitActivityDialog(PointerMonitorPlacement, simpledialog.Dialog):
     """Dialog for splitting an AFK period into multiple activities.
 
     Allows users to:

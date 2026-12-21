@@ -9,9 +9,19 @@ This document tracks planned improvements, known issues, and future work for the
   - Stop asking every few minutes during active calls
   - Detect call state from window titles or system events
   - Option to automatically track calls as single activity
-- [ ] Widget positioning improvements
-  - Dialog pops up off-center when using multiple screens on Linux
-  - Implement proper multi-monitor support (dialog.py:175)
+- [ ] Multi-monitor placement under Wayland
+  - The dialogs open centred on the monitor holding the mouse pointer, but
+    under Wayland the pointer position comes from XWayland, which only learns
+    it while the pointer is over an X11 window. With native Wayland windows
+    under the pointer the position is stale, and the dialog may open on the
+    monitor where the pointer last crossed an X11 window. Asking the
+    compositor for the focused output (e.g. `swaymsg -t get_outputs`) would
+    fix it, compositor by compositor.
+  - Untested whether compositors honour the requested position at all for
+    XWayland dialogs.
+- [ ] Warning boxes still centre on the whole X screen
+  - The "Server Unreachable" box (`show_warning`) is a `tk_messageBox`, which
+    Tk places itself, so with several monitors it can still land on a seam.
 
 ## Medium Priority
 

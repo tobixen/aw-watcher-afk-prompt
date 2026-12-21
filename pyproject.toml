@@ -26,7 +26,9 @@ classifiers = [
   "Topic :: Office/Business :: Scheduling",
   "Topic :: System :: Monitoring",
 ]
-dependencies = ["aw-client", "aw-core", "appdirs", "tzlocal>=5"]
+# screeninfo is only needed for X11, whose Tk centres dialogs on the box around
+# all monitors; elsewhere the dialogs keep Tk's own placement without it.
+dependencies = ["aw-client", "aw-core", "appdirs", "tzlocal>=5", "screeninfo>=0.8; sys_platform == 'linux'"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.4", "pre-commit>=3.0", "python-xlib"]

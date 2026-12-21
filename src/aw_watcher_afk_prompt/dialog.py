@@ -11,7 +11,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 import appdirs
 
-from aw_watcher_afk_prompt.widgets import EnhancedEntry, flush_closed_windows
+from aw_watcher_afk_prompt.widgets import EnhancedEntry, PointerMonitorPlacement, flush_closed_windows
 
 logger = logging.getLogger(__name__)
 
@@ -312,9 +312,7 @@ class AbbreviationPane(ttk.Frame):
 abbreviations = _AbbreviationStore()
 
 
-# TODO: This widget pops up off-center when using multiple screes on Linux, possibly other platforms.
-# See https://stackoverflow.com/questions/30312875/tkinter-winfo-screenwidth-when-used-with-dual-monitors/57866046#57866046
-class AWAfkPromptDialog(simpledialog.Dialog):
+class AWAfkPromptDialog(PointerMonitorPlacement, simpledialog.Dialog):
     def __init__(
         self,
         title: str,
@@ -752,7 +750,7 @@ class AWAfkPromptDialog(simpledialog.Dialog):
         box.pack()
 
 
-class BatchEditDialog(simpledialog.Dialog):
+class BatchEditDialog(PointerMonitorPlacement, simpledialog.Dialog):
     """Dialog for editing multiple entries at once."""
 
     def __init__(self, title: str, events: list, format_time_func) -> None:
