@@ -19,6 +19,20 @@ from aw_client.client import ActivityWatchClient, always_raise_for_request_error
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError, Timeout
 
+from aw_watcher_afk_prompt.passive import (
+    NO_HOLD,
+    PASSIVE_KEY,
+    LearnedPatterns,
+    PassiveDetection,
+    PassiveHold,
+    Sighting,
+    clip_to_parts,
+    group_passive_gaps,
+    is_group,
+    ongoing_sighting,
+    parts_of,
+    public_data,
+)
 from aw_watcher_afk_prompt.utils import LOCAL_TIMEZONE
 
 # Import ActivityLine for split mode support
@@ -144,6 +158,21 @@ def find_window_bucket(buckets: dict[str, Any]) -> str | None:
     # Multiple window buckets (e.g. Wayland + X11 co-existing) — pick the first alphabetically
     logger.warning(f"Found multiple window buckets: {window_buckets}, using {sorted(window_buckets)[0]}")
     return sorted(window_buckets)[0]
+
+
+def fetch_limit_for(history_limit: int) -> int:
+    """How many window or browser events to fetch for a scan of ``history_limit`` AFK events."""
+    return max(history_limit * 20, 2000)
+
+
+def find_web_buckets(buckets: dict[str, Any]) -> list[str]:
+    """The browser extension's buckets (aw-watcher-web), one per browser."""
+    return sorted(b for b, meta in buckets.items() if isinstance(meta, dict) and meta.get("type") == "web.tab.current")
+
+
+def learned_patterns_path() -> Path:
+    """Where the patterns taught from the dialog's "call/video" button are kept."""
+    return Path(appdirs.user_config_dir("aw-watcher-afk-prompt")) / "passive_patterns.json"
 
 
 def find_lid_bucket(buckets: dict[str, Any]):
@@ -449,6 +478,11 @@ class AWAfkPromptClient:
     # it is readable on any instance, however constructed.
     last_answer_at: datetime.datetime | None = None
     presence_timeout: float = PRESENCE_TIMEOUT_SECONDS
+    passive: PassiveDetection = PassiveDetection()
+    web_bucket_ids: list[str] = []  # noqa: RUF012 -- replaced, never mutated
+    learned_patterns: LearnedPatterns | None = None
+    # The activity last reported by current_passive, to log only its start and end.
+    _logged_passive: Sighting | None = None
 
     def __init__(
         self,
@@ -457,8 +491,13 @@ class AWAfkPromptClient:
         history_limit: int = 100,
         presence_buckets: Iterable[str] = (),
         presence_timeout: float = PRESENCE_TIMEOUT_SECONDS,
+        passive: PassiveDetection | None = None,
+        learned_patterns: LearnedPatterns | None = None,
     ):
         self.client = client
+        if passive is not None:
+            self.passive = passive
+        self.learned_patterns = learned_patterns
         self.bucket_id = f"{WATCHER_NAME}_{self.client.client_hostname}"
         self.enable_lid_events = enable_lid_events
         self.history_limit = history_limit
@@ -484,6 +523,9 @@ class AWAfkPromptClient:
             logger.info(f"Window watcher detected: {self.window_bucket_id}")
         else:
             logger.info("Window watcher not found, gap-start adjustment disabled")
+        self.web_bucket_ids = find_web_buckets(self._all_buckets)
+        if self.web_bucket_ids:
+            logger.info(f"Browser watcher(s) detected: {', '.join(self.web_bucket_ids)}")
 
         # Check for optional lid watcher integration (aw-watcher-lid)
         # See: https://github.com/tobixen/aw-watcher-lid
@@ -501,31 +543,51 @@ class AWAfkPromptClient:
     def _all_buckets(self) -> dict[str, Any]:
         return self.client.get_buckets()
 
-    def post_event(self, event: aw_core.Event, message: str) -> None:
-        """Post a single event with error handling.
+    def post_event(self, event: aw_core.Event, message: str, answered: bool = True) -> None:
+        """Post the answer for a period, with error handling.
+
+        A group of absences (a call, a film; see passive.group_passive_gaps) is
+        posted absence by absence, each with the same answer, so the bucket holds
+        away time only.
 
         Retries on transient server/network errors (ConnectionError, 5xx).
-        Only marks the event as "seen" after successful posting to avoid data loss.
-        """
-        event.data[DATA_KEY] = message
-        event["id"] = None  # Wipe the ID so we don't edit the AFK event
-        self._note_answered()
+        Only marks an event as "seen" after successful posting to avoid data loss.
 
+        ``answered`` false is for answers nobody typed (call_activity = "log"),
+        which are no evidence that anyone is here (see _note_answered).
+        """
+        if answered:
+            self._note_answered()
+        if not is_group(event):
+            # Wipe the ID so we don't edit the AFK event
+            event.data = {**public_data(event.data), DATA_KEY: message}
+            event["id"] = None
+            parts = [event]
+        else:
+            parts = [
+                aw_core.Event(None, p.timestamp, p.duration, {**public_data(p.data), DATA_KEY: message})
+                for p in parts_of(event)
+            ]
+        for part in parts:
+            self._insert(part)
+            logger.info(f"Successfully posted event: {message}")
+            self.state.mark_event_as_seen(part)
+
+    def _insert(self, event: aw_core.Event, what: str = "event") -> None:
+        """Insert into our bucket, retrying transient errors; raises when it gives up."""
         for attempt in range(_POST_MAX_RETRIES):
             try:
                 self.client.insert_event(self.bucket_id, event)
-                logger.info(f"Successfully posted event: {message}")
-                self.state.mark_event_as_seen(event)
                 return
             except Exception as e:
                 if _is_transient_error(e) and attempt < _POST_MAX_RETRIES - 1:
                     logger.warning(
-                        f"Transient error posting event (attempt {attempt + 1}/{_POST_MAX_RETRIES}), "
+                        f"Transient error posting {what} (attempt {attempt + 1}/{_POST_MAX_RETRIES}), "
                         f"retrying in {_POST_RETRY_INTERVAL}s: {e}"
                     )
                     time.sleep(_POST_RETRY_INTERVAL)
                 else:
-                    logger.error(f"Failed to post event after {attempt + 1} attempt(s): {e}")
+                    logger.error(f"Failed to post {what} after {attempt + 1} attempt(s): {e}")
                     # Don't mark as seen - event will be prompted again
                     raise
 
@@ -546,6 +608,10 @@ class AWAfkPromptClient:
     def post_split_events(self, original_event: aw_core.Event, activities: list):
         """Post multiple events from split mode with error handling.
 
+        For a group of absences (see post_event) the lines are cut down to the
+        time inside the absences first: the split dialog covers the group's whole
+        span, but only away time is posted.
+
         Args:
             original_event: The original AFK event that was split
             activities: List of ActivityLine objects from split mode
@@ -555,67 +621,66 @@ class AWAfkPromptClient:
             logger.error("ActivityLine not available, cannot post split events")
             return
 
+        lines = [
+            (
+                a.description,
+                a.start_time,
+                a.start_time + datetime.timedelta(minutes=a.duration_minutes, seconds=a.duration_seconds),
+            )
+            for a in activities
+        ]
+        parts = parts_of(original_event)
+        group = is_group(original_event)
+        extra = {PASSIVE_KEY: original_event.data[PASSIVE_KEY]} if PASSIVE_KEY in original_event.data else {}
+        pieces = clip_to_parts(lines, parts) if group else lines
+
         posted_count = 0
         failed_count = 0
 
         # Generate a unique split ID based on original event timestamp
         split_id = str(original_event.timestamp.timestamp())
 
-        for i, activity in enumerate(activities):
+        for i, (description, start, end) in enumerate(pieces):
             event = aw_core.Event(
-                timestamp=activity.start_time,
-                duration=datetime.timedelta(minutes=activity.duration_minutes, seconds=activity.duration_seconds),
+                timestamp=start,
+                duration=end - start,
                 data={
-                    DATA_KEY: activity.description,
+                    DATA_KEY: description,
                     "split": True,
-                    "split_count": len(activities),
+                    "split_count": len(pieces),
                     "split_index": i,
                     "split_id": split_id,
+                    **extra,
                 },
             )
-
-            for attempt in range(_POST_MAX_RETRIES):
-                try:
-                    self.client.insert_event(self.bucket_id, event)
-                    logger.info(
-                        f"Posted activity {i + 1}/{len(activities)}: '{activity.description}' "
-                        f"({activity.duration_minutes}m {activity.duration_seconds}s)"
-                    )
-                    posted_count += 1
-                    break
-                except Exception as e:
-                    if _is_transient_error(e) and attempt < _POST_MAX_RETRIES - 1:
-                        logger.warning(
-                            f"Transient error posting activity {i + 1}/{len(activities)} "
-                            f"(attempt {attempt + 1}/{_POST_MAX_RETRIES}), "
-                            f"retrying in {_POST_RETRY_INTERVAL}s: {e}"
-                        )
-                        time.sleep(_POST_RETRY_INTERVAL)
-                    else:
-                        logger.error(
-                            f"Failed to post activity {i + 1}/{len(activities)} after {attempt + 1} attempt(s): {e}"
-                        )
-                        failed_count += 1
-                        break  # move on to the next activity
+            what = f"activity {i + 1}/{len(pieces)}"
+            try:
+                self._insert(event, what)
+            except Exception:
+                failed_count += 1
+                continue  # move on to the next activity
+            minutes, seconds = divmod(int((end - start).total_seconds()), 60)
+            logger.info(f"Posted {what}: '{description}' ({minutes}m {seconds}s)")
+            posted_count += 1
 
         # Only mark as seen if ALL activities were posted successfully.  Mark the
         # span the activities cover, not just original_event: a live dialog hands
         # in the period as it was when shown, and the answer runs on past its end.
+        # A group's absences are marked one by one, like its pieces were posted.
         if failed_count == 0:
-            start = min([original_event.timestamp] + [a.start_time for a in activities])
-            end = max(
-                [original_event.timestamp + original_event.duration]
-                + [
-                    a.start_time + datetime.timedelta(minutes=a.duration_minutes, seconds=a.duration_seconds)
-                    for a in activities
-                ]
-            )
-            self.state.mark_event_as_seen(aw_core.Event(None, start, end - start, dict(original_event.data)))
+            if group:
+                for part in parts:
+                    self.state.mark_event_as_seen(
+                        aw_core.Event(None, part.timestamp, part.duration, public_data(part.data))
+                    )
+            else:
+                start = min([original_event.timestamp] + [line[1] for line in lines])
+                end = max([original_event.timestamp + original_event.duration] + [line[2] for line in lines])
+                self.state.mark_event_as_seen(aw_core.Event(None, start, end - start, public_data(original_event.data)))
             logger.info(f"Successfully posted all {posted_count} split activities")
         else:
             logger.warning(
-                f"Posted {posted_count}/{len(activities)} activities, "
-                f"{failed_count} failed. Event will be prompted again."
+                f"Posted {posted_count}/{len(pieces)} activities, {failed_count} failed. Event will be prompted again."
             )
             # Don't mark as seen - user will be prompted again
 
@@ -902,19 +967,100 @@ class AWAfkPromptClient:
         # events accumulate, making the adjustment (and thereby a near-threshold
         # gap's eligibility, and the seen-overlap check) flap between scans.
         window_events: list[aw_core.Event] = []
+        window_start = start_time
+        if window_start is None and all_events:
+            window_start = all_events[0].timestamp
         if self.window_bucket_id:
-            window_start = start_time
-            if window_start is None and all_events:
-                window_start = all_events[0].timestamp
             try:
-                fetch_limit = max(self.history_limit * 20, 2000)
-                window_events = self.client.get_events(self.window_bucket_id, limit=fetch_limit, start=window_start)
+                window_events = self.client.get_events(
+                    self.window_bucket_id, limit=fetch_limit_for(self.history_limit), start=window_start
+                )
             except Exception:
                 logger.warning("Failed to fetch window events for gap-start adjustment, skipping")
 
-        yield from self.state.get_unseen_afk_events(
+        gaps = self.state.get_unseen_afk_events(
             all_events, seconds, durration_thresh, window_events, min_not_afk_duration
         )
+        if not self.passive.enabled:
+            yield from gaps
+            return
+        web_events: list[aw_core.Event] = []
+        for bucket in self.web_bucket_ids:
+            try:
+                web_events += self.client.get_events(
+                    bucket, limit=fetch_limit_for(self.history_limit), start=window_start
+                )
+            except Exception:
+                logger.warning(f"Failed to fetch browser events from {bucket}, skipping")
+        yield from group_passive_gaps(gaps, window_events, web_events, self.passive, self.state.seen_intervals())
+
+    @property
+    def _presence(self) -> datetime.timedelta:
+        """How long a quiet window watcher still means nothing (presence_timeout)."""
+        return datetime.timedelta(seconds=self.presence_timeout)
+
+    def current_passive(self) -> Sighting | None:
+        """The passive activity (call, film) going on right now, if any.
+
+        See passive.ongoing_sighting. Server errors count as "none": dialogs are
+        never held on a guess.
+        """
+        sighting = None
+        if self.passive.enabled and (self.window_bucket_id or self.web_bucket_ids):
+            try:
+                sighting = self._current_passive()
+            except Exception as e:
+                logger.debug(f"Passive-activity check failed, assuming none: {e}")
+        if sighting != self._logged_passive:
+            if sighting is None:
+                logger.info(f"Passive activity over ({self._logged_passive.title}), prompting for it again")
+            else:
+                logger.info(
+                    f"Passive activity going on ({sighting.activity}: {sighting.title}), "
+                    f"holding the dialog about the current absence"
+                )
+            self._logged_passive = sighting
+        return sighting
+
+    def _current_passive(self) -> Sighting | None:
+        now = get_utc_now()
+        windows: list[aw_core.Event] = []
+        if self.window_bucket_id:
+            windows = list(self.client.get_events(self.window_bucket_id, limit=1))
+            windows += self.client.get_events(
+                self.window_bucket_id, limit=100, start=now - max(self._presence, self.passive.glance)
+            )
+        tabs = {
+            bucket: self.client.get_events(bucket, limit=100, start=now - self.passive.merge)
+            for bucket in self.web_bucket_ids
+        }
+
+        def user_afk() -> bool:
+            all_events, _ = self._fetch_events_with_dynamic_limit()
+            return bool(all_events) and is_currently_afk(all_events, self.presence_timeout)
+
+        return ongoing_sighting(windows, tabs, self.passive, now, user_afk, self._presence)
+
+    def passive_hold(self) -> PassiveHold:
+        """Which dialogs wait right now (see passive.PassiveHold)."""
+        if not self.passive.enabled:
+            return NO_HOLD
+        return PassiveHold(self.current_passive(), get_utc_now())
+
+    def learn_passive(self, regex: str, activity: str) -> str | None:
+        """Learn a pattern from the dialog's "call/video" button: None, or what is wrong with it."""
+        try:
+            self.passive = self.passive.with_pattern(regex, activity)
+        except ValueError as e:
+            return f"Bad pattern {regex!r}: {e}"
+        if self.learned_patterns is not None:
+            try:
+                self.learned_patterns.add(regex, activity)
+            except OSError as e:
+                logger.error(f"Learned the pattern {regex!r}, but could not save it: {e}")
+                return f"Learned for now, but could not save it: {e}"
+        logger.info(f"Learned passive pattern {regex!r} ({activity})")
+        return None
 
 
 class AWAfkPromptState:
@@ -974,11 +1120,16 @@ class AWAfkPromptState:
                 return True
         return False
 
-    def _unanswered_parts(self, gap: aw_core.Event) -> list[aw_core.Event]:
-        """The parts of ``gap`` that no seen event covers."""
+    def seen_intervals(self) -> list[tuple[datetime.datetime, datetime.datetime]]:
+        """(start, end) of every answered period, in memory and on disk."""
         seen = [(e.timestamp, e.timestamp + e.duration) for e in self.recent_events]
         if self.seen_store:
             seen += self.seen_store.intervals()
+        return seen
+
+    def _unanswered_parts(self, gap: aw_core.Event) -> list[aw_core.Event]:
+        """The parts of ``gap`` that no seen event covers."""
+        seen = self.seen_intervals()
         parts = []
         cursor, gap_end = gap.timestamp, gap.timestamp + gap.duration
         for start, end in sorted(seen):

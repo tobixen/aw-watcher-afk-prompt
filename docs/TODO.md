@@ -5,10 +5,19 @@ This document tracks planned improvements, known issues, and future work for the
 ## High Priority
 
 ### User Experience Improvements
-- [ ] Handle video calls better
-  - Stop asking every few minutes during active calls
-  - Detect call state from window titles or system events
-  - Option to automatically track calls as single activity
+- [x] Handle video calls better
+  - Calls and media players are recognised from the focused window and the
+    browser's active tab (`passive_patterns`); the prompt about the current
+    absence waits while one goes on, and its absences are asked about once.
+- [ ] Recognise calls and films no window or tab shows
+  - A call in an unfocused native app (Zoom, Element, Signal) or a film in an
+    unfocused player window goes unnoticed: the window watcher only reports
+    the focused window. Audio/video device usage (PipeWire/PulseAudio streams
+    on the microphone, camera or speakers) would catch them.
+- [ ] A call window left focused after a call keeps looking like a call
+  - Leave for lunch with the call window still in focus and the absence is
+    taken as part of the call: asked about with "video call" filled in, or with
+    `call_activity = "log"`, logged as the call without asking.
 - [ ] Multi-monitor placement under Wayland
   - The dialogs open centred on the monitor holding the mouse pointer, but
     under Wayland the pointer position comes from XWayland, which only learns
@@ -159,7 +168,8 @@ This document tracks planned improvements, known issues, and future work for the
 
 ### Call Detection
 - How to reliably detect video calls?
-  - Window title patterns (Zoom, Teams, Meet, etc.)
+  - Window title patterns (Zoom, Teams, Meet, etc.) — implemented, see
+    `passive_patterns`
   - System audio/video device usage
   - Manual "in call" toggle button?
 

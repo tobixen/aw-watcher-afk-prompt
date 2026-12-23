@@ -24,7 +24,20 @@ from aw_watcher_afk_prompt.core import (
     AWAfkPromptClient,
     AWAfkPromptError,
     get_utc_now,
+    learned_patterns_path,
     logger,
+)
+from aw_watcher_afk_prompt.passive import (
+    NO_HOLD,
+    PASSIVE_KEY,
+    LearnedPatterns,
+    PassiveDetection,
+    PassiveHold,
+    context_of,
+    parts_of,
+    split_lines,
+    suggest_pattern,
+    suggestion_of,
 )
 from aw_watcher_afk_prompt.utils import format_age, format_duration, format_time_local
 
@@ -245,7 +258,17 @@ def _make_prompt_text(event: aw_core.Event, stale_minutes: float) -> str:
         datetime.now(UTC) - (event.timestamp + event.duration),
         stale_threshold=timedelta(minutes=stale_minutes),
     )
-    return f"What were you doing from {start_time_str} - {end_time_str} ({format_duration(event.duration)})?\n{age_str}"
+    parts = parts_of(event)
+    if len(parts) > 1:
+        away = sum((p.duration for p in parts), timedelta())
+        length = f"{format_duration(away)} away in {len(parts)} absences"
+    else:
+        length = format_duration(event.duration)
+    question = f"What were you doing from {start_time_str} - {end_time_str} ({length})?"
+    if PASSIVE_KEY in event.data:
+        titles = list(dict.fromkeys(p.data.get(PASSIVE_KEY, "") for p in parts))
+        question += f"\nCall or video: {' / '.join(titles[:3])}{' …' if len(titles) > 3 else ''}"
+    return f"{question}\n{age_str}"
 
 
 def _make_refresh(
@@ -300,8 +323,22 @@ def prompt(
     refresh: Callable[[], dict] | None = None,
     timeout_ms: int | None = None,
     still_afk_check: Callable[[], bool] | None = None,
+    learn: Callable[[str, str], str | None] | None = None,
 ) -> str | None:
+    """Ask about a completed period.
+
+    A passive group (a call, a film) comes with the activity its pattern
+    suggests filled in, and with one split line per absence, so the answer can
+    differ per absence. An ordinary period offers ``learn``, the dialog's
+    "call/video" button, when it is known what window the user was in.
+    """
     title = "AFK Checkin"
+    teach_pattern = suggest_pattern(context_of(event)) if PASSIVE_KEY not in event.data else ""
+    lines = split_lines(event)
+    if lines:
+        from aw_watcher_afk_prompt.split_dialog import ActivityLine
+
+        lines = [ActivityLine(d, s, *divmod(int((e - s).total_seconds()), 60)) for d, s, e in lines]
 
     # Pass afk_start and afk_duration_seconds to enable Split button
     return aw_dialog.ask_string(
@@ -310,10 +347,14 @@ def prompt(
         [event.data.get(DATA_KEY, "") for event in recent_events],
         afk_start=event.timestamp,
         afk_duration_seconds=event.duration.total_seconds(),
+        initial_value=suggestion_of(event),
         queue_info=queue_info,
         refresh=refresh,
         timeout_ms=timeout_ms,
         still_afk_check=still_afk_check,
+        split_lines=lines,
+        teach=learn if teach_pattern else None,
+        teach_pattern=teach_pattern,
     )
 
 
@@ -409,6 +450,7 @@ def _process_events(
     rescan: Callable[[], list[aw_core.Event]] | None = None,
     ongoing_check: Callable[[], bool] | None = None,
     timeout_ms: int | None = None,
+    hold: PassiveHold = NO_HOLD,
 ) -> bool:
     """Prompt the user for each unfilled AFK period, oldest first.
 
@@ -432,14 +474,27 @@ def _process_events(
     A snoozed prompt (None) stops the queue: the remaining periods stay
     unanswered and will be re-found by the next deep scan. Returns True when the
     user snoozed, so the caller can suppress prompts for SNOOZE_SECONDS.
+
+    Periods ``hold`` holds (the absences of a call still going on) are left for
+    a later scan; with call_activity = "log" a passive group is posted with its
+    suggested activity, unasked.
     """
-    queue = sorted(events, key=lambda e: e.timestamp)
+    queue = sorted((e for e in events if not hold.holds(e)), key=lambda e: e.timestamp)
     if not queue:
         return False
     logger.info(f"{context}: {len(queue)} unfilled AFK period(s) to prompt")
     answered = 0
     while queue:
         event = queue[0]
+        suggestion = suggestion_of(event)
+        if suggestion and not state.passive.ask:
+            logger.info(
+                f"Logging {event.data[PASSIVE_KEY]!r} at {format_time_local(event.timestamp)}"
+                f"-{format_time_local(event.timestamp + event.duration)} as {suggestion!r} without asking"
+            )
+            state.post_event(event, suggestion, answered=False)
+            queue = queue[1:]
+            continue
         ongoing = False
         if ongoing_check is not None:
             try:
@@ -462,6 +517,7 @@ def _process_events(
             # "Is an AFK period running?" doubles as "is the user away?", which the
             # dialog needs so it doesn't count down while nobody can see it.
             still_afk_check=ongoing_check,
+            learn=getattr(state, "learn_passive", None),
         )
         if response is None:
             logger.info(
@@ -486,10 +542,20 @@ def _process_events(
             except SERVER_ERRORS as e:
                 logger.warning(f"Queue refresh failed, keeping current queue: {e}")
             else:
+                refreshed = [e for e in refreshed if not hold.holds(e)]
                 if len(refreshed) != len(queue):
                     logger.info(f"{context}: queue refreshed, {len(refreshed)} period(s) now pending")
                 queue = refreshed
     return False
+
+
+def _passive_hold(state: AWAfkPromptClient) -> PassiveHold:
+    """Which dialogs wait for now: those about the current absence in a call or film.
+
+    The absences are asked about together once it is over (see PassiveHold).
+    """
+    passive_hold = getattr(state, "passive_hold", None)
+    return passive_hold() if passive_hold is not None else NO_HOLD
 
 
 def _post_ongoing_response(state: AWAfkPromptClient, ongoing: aw_core.Event, response, min_active: float = 0.0) -> None:
@@ -531,7 +597,9 @@ class _StillAfkResult(NamedTuple):
     deep_scan: str
 
 
-def _handle_still_afk(state: AWAfkPromptClient, args, prompted_ongoing_start) -> _StillAfkResult:
+def _handle_still_afk(
+    state: AWAfkPromptClient, args, prompted_ongoing_start, hold: PassiveHold = NO_HOLD
+) -> _StillAfkResult:
     """Decide what to prompt while the user is still AFK (shallow scan empty).
 
     Earlier *completed* unfilled periods are asked about oldest-first, before the
@@ -545,10 +613,17 @@ def _handle_still_afk(state: AWAfkPromptClient, args, prompted_ongoing_start) ->
     remain. While such periods are pending we leave ``prompted_ongoing_start``
     untouched, so the live dialog still appears on a later poll after they have
     been cleared.
+
+    While ``hold`` holds the current absence (the user sits in a call or in front
+    of a film) nothing is shown: nobody is at the keyboard to answer the earlier
+    periods either, and they come up once the user is back.
     """
     ongoing = state.get_ongoing_afk_event(args.length * 60, min_not_afk_duration=args.min_active)
     if ongoing is None or ongoing.timestamp == prompted_ongoing_start:
         # Not AFK long enough, or we've already shown the live dialog for this period.
+        return _StillAfkResult(prompted_ongoing_start, snoozed=False, deep_scan="keep")
+    if hold.holds_live(ongoing):
+        logger.debug("Holding the live dialog: a passive activity is going on")
         return _StillAfkResult(prompted_ongoing_start, snoozed=False, deep_scan="keep")
 
     pending: list[aw_core.Event] = []
@@ -618,6 +693,7 @@ def _handle_still_afk(state: AWAfkPromptClient, args, prompted_ongoing_start) ->
             rescan=_rescan_hook(state, args),
             ongoing_check=_ongoing_check(state, args),
             timeout_ms=_timeout_ms(args.prompt_timeout),
+            hold=hold,
         )
         return _StillAfkResult(prompted_ongoing_start, snoozed=snoozed, deep_scan="now")
 
@@ -687,6 +763,8 @@ def get_state_retries(
     history_limit: int = 100,
     presence_buckets: Iterable[str] = (),
     presence_timeout: float = 300,
+    passive: PassiveDetection | None = None,
+    learned_patterns: LearnedPatterns | None = None,
 ) -> AWAfkPromptClient:
     """When the computer is starting up sometimes the aw-server is not ready for requests yet.
 
@@ -702,6 +780,8 @@ def get_state_retries(
                 history_limit=history_limit,
                 presence_buckets=presence_buckets,
                 presence_timeout=presence_timeout,
+                passive=passive,
+                learned_patterns=learned_patterns,
             )
         except SERVER_ERRORS:
             logger.exception("Cannot connect to client.")
@@ -838,6 +918,28 @@ def main() -> None:
         default=config.get("min_active", 0.0),
         help="Minimum seconds of not-afk activity to count as real (default: 0 = disabled). "
         "Shorter events are ignored so brief touches don't split a long AFK period.",
+    )
+    parser.add_argument(
+        "--call-merge",
+        type=float,
+        default=config.get("call_merge", 15),
+        help="Absences in the same call or film at most this many minutes apart are asked about "
+        "together (default: from config or 15).",
+    )
+    parser.add_argument(
+        "--call-glance",
+        type=float,
+        default=config.get("call_glance", 90),
+        help="A call or film window left at most this many seconds before an absence still counts: "
+        "a look at the chat does not end a call (default: from config or 90).",
+    )
+    parser.add_argument(
+        "--call-activity",
+        choices=["ask", "log"],
+        type=str.lower,
+        default=str(config.get("call_activity", "ask")).lower(),
+        help="ask: ask once per call or film, the suggested activity filled in; log: post the suggested "
+        "activity without asking (default: from config or ask).",
     )
     parser.add_argument(
         "--edit",
@@ -984,12 +1086,21 @@ def main() -> None:
     try:
         client = ActivityWatchClientWithTimeout(client_name=effective_client_name, testing=args.testing)
         with client:
+            learned = LearnedPatterns(learned_patterns_path())
             state = get_state_retries(
                 client,
                 enable_lid_events=config.get("enable_lid_events", True),
                 history_limit=args.history_limit,
                 presence_buckets=args.presence_buckets,
                 presence_timeout=args.presence_timeout,
+                passive=PassiveDetection.from_config(
+                    config.get("passive_patterns", []),
+                    args.call_merge,
+                    args.call_activity,
+                    learned=learned.load(),
+                    glance_seconds=args.call_glance,
+                ),
+                learned_patterns=learned,
             )
             logger.info("Successfully connected to the server.")
 
@@ -1065,13 +1176,17 @@ def main() -> None:
                     )
 
                     prompts_allowed = time.monotonic() >= snoozed_until
+                    # In a call or in front of a film, the dialog about the
+                    # current absence waits until it is over (see PassiveHold).
+                    hold = _passive_hold(state) if prompts_allowed else NO_HOLD
+                    shallow = [e for e in shallow if not hold.holds(e)]
 
                     if not shallow and prompts_allowed:
                         # Still AFK (or nothing to do): ask about earlier completed
                         # unfilled periods oldest-first, then show a pre-emptive live
                         # dialog for the just-started period before the user sits back
                         # down (see _handle_still_afk).
-                        result = _handle_still_afk(state, args, prompted_ongoing_start)
+                        result = _handle_still_afk(state, args, prompted_ongoing_start, hold=hold)
                         prompted_ongoing_start = result.prompted_ongoing_start
                         if result.snoozed:
                             snoozed_until = time.monotonic() + SNOOZE_SECONDS
@@ -1098,6 +1213,7 @@ def main() -> None:
                                 rescan=rescan_deep,
                                 ongoing_check=ongoing_check,
                                 timeout_ms=prompt_timeout_ms,
+                                hold=hold,
                             )
                             # After the queue run: its rescans kept the scan fresh
                             # throughout, however long the dialogs sat open.
@@ -1110,6 +1226,7 @@ def main() -> None:
                                 stale_minutes=args.stale_warning,
                                 ongoing_check=ongoing_check,
                                 timeout_ms=prompt_timeout_ms,
+                                hold=hold,
                             )
                         if snoozed:
                             snoozed_until = time.monotonic() + SNOOZE_SECONDS

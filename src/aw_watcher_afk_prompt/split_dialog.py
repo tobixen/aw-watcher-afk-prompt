@@ -1605,6 +1605,7 @@ def ask_split_activities(
     history: list[str],
     parent: tk.Misc | None = None,
     timeout_ms: int | None = None,
+    initial_lines: list[ActivityLine] | None = None,
 ) -> list[ActivityLine] | None | str:
     """Show split activity dialog and return list of activities, description, or None.
 
@@ -1618,6 +1619,8 @@ def ask_split_activities(
         timeout_ms: Auto-snooze an untouched dialog after this long (None =
             never).  The lines are kept as a draft that the next call for the
             same AFK period opens with; any other way of closing drops it.
+        initial_lines: Lines to start with when there is no draft (e.g. one
+            per absence of a call), instead of two empty ones.
 
     Returns:
         - List of ActivityLine objects if OK clicked in split mode
@@ -1639,6 +1642,8 @@ def ask_split_activities(
         draft = _drafts.pop(key) if key is not None else None
         if draft:
             draft.activities = fit_draft(draft.activities, afk_start, afk_duration_seconds)
+        elif initial_lines:
+            draft = SplitDraft(list(initial_lines), equal_distribution_mode=False)
         dialog = SplitActivityDialog(
             parent,
             title,

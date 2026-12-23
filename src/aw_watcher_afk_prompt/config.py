@@ -104,6 +104,58 @@ presence_timeout = 300
 # split a long AFK period into smaller ones that fall below the threshold.
 # Default: 0 (disabled).
 min_active = 0
+
+# Video calls and media players ("passive activities"). Sitting in a call or
+# watching a film looks like an absence to the AFK feed: minutes without touching
+# anything, a wiggle of the mouse, minutes more. Without this, every one of those
+# absences would be asked about, mid-call or mid-film.
+#
+# Such an activity is recognised from the window in focus (its title and its
+# application name) or from the browser's active tab (its title and URL; needs
+# the aw-watcher-web browser extension, and a tab in an unfocused browser only
+# counts while it makes a sound). Each entry is [regular expression, suggested
+# activity]; the expression is searched for case-insensitively. The dialog about
+# the current absence waits while the activity goes on (at most 90 minutes),
+# and its absences are then asked about once, with the suggested activity filled
+# in. Each absence is still posted on its own. An empty list turns this off.
+#
+# The dialog's "Call/video" button adds a pattern for a window these don't know,
+# kept in passive_patterns.json next to abbreviations.json.
+#
+# The call titles below are guesses for Google Meet, Zoom, Microsoft Teams and
+# Slack huddles; only the Jitsi Meet one has been checked. Window titles differ
+# between versions and languages, so check what yours say, e.g. with
+#
+#   curl -s "localhost:5600/api/0/buckets/<window bucket>/events?limit=1"
+#
+# while in a call.
+passive_patterns = [
+    ['[|] Jitsi Meet', "video call"],
+    ['^Meet [-–] ', "video call"],
+    ['^Zoom (Meeting|Webinar)', "video call"],
+    ['^(Meeting|Call) (with|in) .*[|] Microsoft Teams', "video call"],
+    ['huddle.*slack', "video call"],
+    ['^(mplayer|mpv|vlc)$', "watching video"],
+    [' - (mpv|VLC media player)$', "watching video"],
+    ['(mplayer|mpv) [^ ]', "watching video"],
+    [' - YouTube\\b', "watching video"],
+    ['^Netflix\\b|netflix[.]com/watch', "watching video"],
+]
+
+# Absences in the same kind of activity at most this many minutes apart are
+# asked about together.
+# Default: 15
+call_merge = 15
+
+# A call or film window left at most this many seconds before an absence still
+# counts: a look at the chat just before sitting back does not end a call.
+# Default: 90
+call_glance = 90
+
+# "ask": ask once per call or film, with the suggested activity filled in.
+# "log": post the suggested activity without asking.
+# Default: "ask"
+call_activity = "ask"
 """.strip()
 
 

@@ -125,6 +125,9 @@ Available options:
 - `--display-wait`: Minutes to wait for the display server at startup before
   giving up (default: from config or 15). Started with the graphical session, this
   watcher can easily be up before the compositor is.
+- `--call-merge`, `--call-activity`: Video calls and media players, see
+  [Video Calls and Films](#video-calls-and-films). The patterns themselves
+  (`passive_patterns`) are set in the config file only.
 - `--testing`: Run in testing mode
 - `--verbose`: Enable verbose logging
 
@@ -149,6 +152,45 @@ I.e. if having an external keyboard it's possible to close the lid without being
 ### Split AFK Periods
 
 Quite often one ends up doing multiple tasks in my afk periods, for instance it could be "lunch" for 20 minutes and "phone call" for 10 minutes.  The pop-up dialog has a **Split** button for splitting the afk time on multiple event lines.  You can add as many lines as needed and then edit either the start time or the duration of the event lines.  Tick **Lock** on a line to keep its duration when other durations change; **Distribute equally** shares the rest of the time evenly among the lines that aren't locked.  Typing a start time still moves the time between that line and the one before it, locked or not.  Left alone for `prompt_timeout` minutes (no typing or clicking), the split dialog snoozes like the ordinary prompt; the next prompt for that period says so, and **Split** brings back the lines you had.
+
+### Video Calls and Films
+
+Sitting in a video call or watching a film looks like an absence to the AFK
+feed: minutes without touching the keyboard, a wiggle of the mouse, minutes
+more. Each of those would be its own prompt, popping up in the middle of the
+call or the film.
+
+Such a "passive activity" is recognised from the window in focus (its title and
+application name, from the window watcher) or from the browser's active tab (its
+title and URL, from the [aw-watcher-web](https://github.com/ActivityWatch/aw-watcher-web)
+extension, which reports it even while another window has the focus; a tab in an
+unfocused browser only counts while it makes a sound). A glance at another
+window of up to `call_glance` seconds (default 90) does not end it.
+
+- **No prompt about the current absence while it goes on**, for up to 90
+  minutes. Prompts about older, unrelated absences still show, as do the
+  warnings (server unreachable, AFK feed dead); **Escape** snoozes any prompt.
+- **One prompt per call or film afterwards**, covering its absences (those of
+  the same kind at most `call_merge` minutes apart, default 15), with the
+  activity its pattern suggests already filled in. The answer is posted for
+  each absence separately, so the bucket still holds away time only; **Split**
+  starts with one line per absence, so you can answer "coffee" for one of them.
+- With `call_activity = "log"`, the suggested activity is posted without asking.
+
+Each absence posted this way also carries the title of the window or tab it was
+recognised by, under `passive` (titles can name a meeting or a customer).
+
+The default `passive_patterns` recognise Jitsi Meet rooms, Google Meet, Zoom
+meetings and webinars, Microsoft Teams meetings and calls and Slack huddles
+("video call"), and MPlayer, mpv, VLC, YouTube and Netflix ("watching video").
+Each entry is `[regular expression, suggested activity]`, searched for
+case-insensitively. Only the Jitsi titles have been checked against real data;
+titles differ between versions and languages, so check what yours say while in
+a call. An empty list turns the feature off. For a platform it does not know,
+press **Call/video…** in the prompt: it suggests a pattern for the window you
+were in (the browser tab's host, the application's name, or for a browser or
+terminal the window title), and keeps what you
+confirm in `passive_patterns.json` next to `abbreviations.json`.
 
 ## Contributing
 

@@ -325,8 +325,19 @@ class AWAfkPromptDialog(PointerMonitorPlacement, simpledialog.Dialog):
         still_afk_check=None,
         refresh=None,
         timeout_ms: int | None = None,
+        teach=None,
+        teach_pattern: str = "",
+        initial_value: str = "",
     ) -> None:
         self.prompt = prompt
+        # Filled into the entry when it is built: Dialog.__init__ only returns
+        # once the dialog has closed.
+        self.initial_value = initial_value
+        # The "Call/video" button: teach(pattern, activity) learns a pattern for
+        # the window the user was in (None, or what is wrong with it), offered
+        # as teach_pattern.
+        self.teach = teach
+        self.teach_pattern = teach_pattern
         self.history = history
         self.history_index = len(history)
         self.afk_start = afk_start
@@ -367,6 +378,8 @@ class AWAfkPromptDialog(PointerMonitorPlacement, simpledialog.Dialog):
         # Input field (EnhancedEntry provides Ctrl+Backspace and Ctrl+w shortcuts)
         self.entry = EnhancedEntry(master, name="entry", width=40)
         self.entry.grid(row=1, padx=5, sticky=tk.W + tk.E)
+        if self.initial_value:
+            self.entry.insert(0, self.initial_value)
 
         # README link
         doc_label = ttk.Label(master, text="Documentation", foreground="blue", cursor="hand2", justify=tk.RIGHT)
@@ -698,6 +711,18 @@ class AWAfkPromptDialog(PointerMonitorPlacement, simpledialog.Dialog):
         self._snoozing = True
         self.cancel()
 
+    def teach_passive(self, event=None):  # noqa: ARG002
+        """Learn the window the user was in as a call or video, and answer with its activity."""
+        dialog = TeachPassiveDialog(self, self.teach_pattern, self.entry.get().strip() or "video call")
+        if dialog.result is None:
+            return
+        pattern, activity = dialog.result
+        problem = self.teach(pattern, activity)
+        if problem:
+            messagebox.showerror("Call/video pattern", problem, parent=self)
+            return
+        self.set_text(activity)
+
     def switch_to_split_mode(self):
         """Switch to split mode (close this dialog and open split dialog)."""
         self.split_mode = True
@@ -733,6 +758,11 @@ class AWAfkPromptDialog(PointerMonitorPlacement, simpledialog.Dialog):
         w = ttk.Button(box, text="Unknown", width=10, command=self.submit_unknown)
         w.pack(side=tk.LEFT, padx=5, pady=5)
 
+        # "This window is a call or a video": learn a pattern for it.
+        if self.teach is not None:
+            w = ttk.Button(box, text="Call/video…", command=self.teach_passive)
+            w.pack(side=tk.LEFT, padx=5, pady=5)
+
         # Split button: shown when we know the start. For a still-ongoing period
         # the end is unknown, but clicking Split assumes the period ends now, so
         # switch_to_split_mode snapshots the duration as start..now.
@@ -748,6 +778,43 @@ class AWAfkPromptDialog(PointerMonitorPlacement, simpledialog.Dialog):
         self.bind("<Escape>", self.cancel_with_snooze)
 
         box.pack()
+
+
+class TeachPassiveDialog(simpledialog.Dialog):
+    """Ask for a pattern recognising a call or video window, and the activity it is.
+
+    ``result`` is (pattern, activity), or None when cancelled.
+    """
+
+    def __init__(self, master, pattern: str, activity: str) -> None:
+        self.pattern = pattern
+        self.activity = activity
+        self.result = None
+        super().__init__(master, "This window is a call or a video")
+
+    def body(self, master):
+        ttk.Label(
+            master,
+            text="Absences in windows matching this regular expression (searched in the\n"
+            "window title, application name and browser URL) are asked about once\n"
+            "per call or video, and the dialog waits while it goes on.",
+            justify=tk.LEFT,
+        ).grid(row=0, columnspan=2, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(master, text="Pattern:").grid(row=1, column=0, padx=5, sticky=tk.W)
+        self.pattern_entry = EnhancedEntry(master, width=40)
+        self.pattern_entry.insert(0, self.pattern)
+        self.pattern_entry.grid(row=1, column=1, padx=5, sticky=tk.W + tk.E)
+        ttk.Label(master, text="Activity:").grid(row=2, column=0, padx=5, sticky=tk.W)
+        self.activity_entry = EnhancedEntry(master, width=40)
+        self.activity_entry.insert(0, self.activity)
+        self.activity_entry.grid(row=2, column=1, padx=5, sticky=tk.W + tk.E)
+        return self.pattern_entry
+
+    def validate(self):
+        return bool(self.pattern_entry.get().strip())
+
+    def apply(self):
+        self.result = (self.pattern_entry.get().strip(), self.activity_entry.get().strip())
 
 
 class BatchEditDialog(PointerMonitorPlacement, simpledialog.Dialog):
@@ -883,6 +950,9 @@ def ask_string(
     still_afk_check=None,
     refresh=None,
     timeout_ms: int | None = None,
+    split_lines: list | None = None,
+    teach=None,
+    teach_pattern: str = "",
 ) -> str | None | tuple:
     """Ask for a string input, with optional split mode support.
 
@@ -896,6 +966,9 @@ def ask_string(
         refresh: Callable re-read once a minute for facts that go stale while the
             dialog waits: {"prompt": str, "queue_info": dict | None}
         timeout_ms: Auto-snooze an unanswered dialog after this long (None = never)
+        split_lines: ActivityLines Split starts with (when there is no draft),
+            instead of two empty ones
+        teach, teach_pattern: the "Call/video" button (see AWAfkPromptDialog)
 
     Returns:
         String input from user, or None if cancelled
@@ -925,23 +998,26 @@ def ask_string(
                 still_afk_check=still_afk_check,
                 refresh=_with_draft_note(refresh) if has_draft and refresh is not None else refresh,
                 timeout_ms=timeout_ms,
+                teach=teach,
+                teach_pattern=teach_pattern,
+                initial_value=initial_text or "",
             )
-
-            # Pre-fill with initial value or text from split mode
-            if initial_text:
-                d.entry.delete(0, tk.END)
-                d.entry.insert(0, initial_text)
-                initial_text = None
-
-            # Wait for dialog to close
-            # (AWAfkPromptDialog.__init__ calls wait_window internally via Dialog.__init__)
+            # AWAfkPromptDialog.__init__ waits for the dialog to close (Dialog.__init__)
+            initial_text = None
 
             # Check if user clicked Split button
             if d.split_mode:
                 # Show split dialog. Use the dialog's duration, which switch_to_split_mode
                 # snapshots to start..now for ongoing periods (passed-in value is None there).
                 result = split_dialog.ask_split_activities(
-                    title, prompt, afk_start, d.afk_duration_seconds, history, parent=get_root(), timeout_ms=timeout_ms
+                    title,
+                    prompt,
+                    afk_start,
+                    d.afk_duration_seconds,
+                    history,
+                    parent=get_root(),
+                    timeout_ms=timeout_ms,
+                    initial_lines=split_lines,
                 )
 
                 # Check what the split dialog returned
