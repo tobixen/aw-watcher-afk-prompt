@@ -278,6 +278,7 @@ def _make_refresh(
     stale_minutes: float,
     rescan: Callable[[], list[aw_core.Event]] | None = None,
     ongoing_check: Callable[[], bool] | None = None,
+    to_ask: Callable[[list[aw_core.Event]], list[aw_core.Event]] = list,
 ) -> Callable[[], dict]:
     """Build the callback an open dialog uses to keep itself up to date.
 
@@ -285,6 +286,8 @@ def _make_refresh(
     is available, the recounted queue info — so leaving and returning a couple of
     times while a dialog waits turns "(1 of 1)" into "(1 of 3)" instead of
     surfacing later as stand-alone surprise prompts.
+
+    ``to_ask`` leaves out of the count the periods nobody will be asked about.
 
     A recount that fails against the server omits "queue_info" entirely: the
     dialog then keeps the count it has, rather than showing a made-up one.
@@ -295,7 +298,7 @@ def _make_refresh(
         if rescan is None:
             return update
         try:
-            remaining = sorted(rescan(), key=lambda e: e.timestamp)
+            remaining = to_ask(sorted(rescan(), key=lambda e: e.timestamp))
         except SERVER_ERRORS as e:
             logger.debug(f"Live queue recount failed, keeping the current count: {e}")
             return update
@@ -322,7 +325,7 @@ def prompt(
     stale_minutes: float = 15.0,
     refresh: Callable[[], dict] | None = None,
     timeout_ms: int | None = None,
-    still_afk_check: Callable[[], bool] | None = None,
+    still_afk_check: Callable[[], object] | None = None,
     learn: Callable[[str, str], str | None] | None = None,
 ) -> str | None:
     """Ask about a completed period.
@@ -432,13 +435,18 @@ def _rescan_hook(state: AWAfkPromptClient, args) -> Callable[[], list[aw_core.Ev
     return lambda: _deep_scan(state, args, while_afk=True)
 
 
-def _ongoing_check(state: AWAfkPromptClient, args) -> Callable[[], bool]:
-    """Is an AFK period running right now?
+def _ongoing_check(state: AWAfkPromptClient, args) -> Callable[[], aw_core.Event | None]:
+    """The AFK period running right now, if any.
 
     Used both to count the still-running period into queue totals and to tell an
     open dialog whether there is anyone there to see it.
     """
-    return lambda: state.get_ongoing_afk_event(args.length * 60, min_not_afk_duration=args.min_active) is not None
+    return lambda: state.get_ongoing_afk_event(args.length * 60, min_not_afk_duration=args.min_active)
+
+
+def _to_ask(state: AWAfkPromptClient, events: Iterable[aw_core.Event], hold: PassiveHold) -> list[aw_core.Event]:
+    """The periods to prompt for now: neither held nor, with call_activity = "log", logged unasked."""
+    return [e for e in events if not hold.holds(e) and not (suggestion_of(e) and not state.passive.ask)]
 
 
 def _process_events(
@@ -448,9 +456,10 @@ def _process_events(
     context: str,
     stale_minutes: float = 15.0,
     rescan: Callable[[], list[aw_core.Event]] | None = None,
-    ongoing_check: Callable[[], bool] | None = None,
+    ongoing_check: Callable[[], aw_core.Event | None] | None = None,
     timeout_ms: int | None = None,
     hold: PassiveHold = NO_HOLD,
+    renew_hold: Callable[[], PassiveHold] | None = None,
 ) -> bool:
     """Prompt the user for each unfilled AFK period, oldest first.
 
@@ -477,8 +486,19 @@ def _process_events(
 
     Periods ``hold`` holds (the absences of a call still going on) are left for
     a later scan; with call_activity = "log" a passive group is posted with its
-    suggested activity, unasked.
+    suggested activity, unasked. Neither counts into the queue info. A dialog may
+    stay open for hours, so ``renew_hold`` is asked again after every answer: a
+    call may have started meanwhile.
     """
+
+    def current_hold() -> PassiveHold:
+        return renew_hold() if renew_hold is not None else hold
+
+    def ongoing_asked_about() -> bool:
+        """Is an absence going on that will be asked about, not held?"""
+        ongoing = ongoing_check() if ongoing_check is not None else None
+        return bool(ongoing) and not current_hold().holds_live(ongoing)
+
     queue = sorted((e for e in events if not hold.holds(e)), key=lambda e: e.timestamp)
     if not queue:
         return False
@@ -498,20 +518,21 @@ def _process_events(
         ongoing = False
         if ongoing_check is not None:
             try:
-                ongoing = bool(ongoing_check())
+                ongoing = ongoing_asked_about()
             except SERVER_ERRORS as e:
                 logger.warning(f"Ongoing-period check failed: {e}")
         response = prompt(
             event,
             state.state.recent_events,
-            queue_info=_build_queue_info(queue, answered, ongoing),
+            queue_info=_build_queue_info([event, *_to_ask(state, queue[1:], hold)], answered, ongoing),
             stale_minutes=stale_minutes,
             refresh=_make_refresh(
                 event,
                 answered=answered,
                 stale_minutes=stale_minutes,
                 rescan=rescan,
-                ongoing_check=ongoing_check,
+                ongoing_check=ongoing_asked_about,
+                to_ask=lambda events: _to_ask(state, events, current_hold()),
             ),
             timeout_ms=timeout_ms,
             # "Is an AFK period running?" doubles as "is the user away?", which the
@@ -535,7 +556,8 @@ def _process_events(
             logger.info(response)
             state.post_event(event, response)
         answered += 1
-        queue = queue[1:]
+        hold = current_hold()
+        queue = [e for e in queue[1:] if not hold.holds(e)]
         if rescan is not None:
             try:
                 refreshed = sorted(rescan(), key=lambda e: e.timestamp)
@@ -677,7 +699,7 @@ def _handle_still_afk(
             (e for e in others if earliest <= e.timestamp <= latest and e.timestamp + e.duration > ongoing.timestamp),
             None,
         )
-        others = [e for e in others if e is not itself]
+        others = _to_ask(state, (e for e in others if e is not itself), hold)
         return {"queue_info": _build_queue_info([ongoing, *others])}
 
     if pending:
@@ -694,6 +716,7 @@ def _handle_still_afk(
             ongoing_check=_ongoing_check(state, args),
             timeout_ms=_timeout_ms(args.prompt_timeout),
             hold=hold,
+            renew_hold=lambda: _passive_hold(state),
         )
         return _StillAfkResult(prompted_ongoing_start, snoozed=snoozed, deep_scan="now")
 
@@ -1130,6 +1153,8 @@ def main() -> None:
                     rescan=rescan_deep,
                     ongoing_check=ongoing_check,
                     timeout_ms=prompt_timeout_ms,
+                    hold=_passive_hold(state),
+                    renew_hold=lambda: _passive_hold(state),
                 ):
                     snoozed_until = time.monotonic() + SNOOZE_SECONDS
                 last_deep_scan = time.monotonic()
@@ -1195,6 +1220,9 @@ def main() -> None:
                             last_deep_scan = 0.0
                         elif result.deep_scan == "now":
                             last_deep_scan = time.monotonic()
+                        if prompts_allowed and result.deep_scan != "keep":
+                            # A dialog was open, for hours maybe: a call may have begun.
+                            hold = _passive_hold(state)
 
                     # Trigger a full deep (backfill-depth) scan either on a ~10-minute
                     # cadence or immediately before prompting (when the shallow scan found
@@ -1214,6 +1242,7 @@ def main() -> None:
                                 ongoing_check=ongoing_check,
                                 timeout_ms=prompt_timeout_ms,
                                 hold=hold,
+                                renew_hold=lambda: _passive_hold(state),
                             )
                             # After the queue run: its rescans kept the scan fresh
                             # throughout, however long the dialogs sat open.
@@ -1227,6 +1256,7 @@ def main() -> None:
                                 ongoing_check=ongoing_check,
                                 timeout_ms=prompt_timeout_ms,
                                 hold=hold,
+                                renew_hold=lambda: _passive_hold(state),
                             )
                         if snoozed:
                             snoozed_until = time.monotonic() + SNOOZE_SECONDS

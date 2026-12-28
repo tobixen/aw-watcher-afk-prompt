@@ -399,7 +399,7 @@ class TestHandleStillAfk:
         # must know the ongoing period exists, so its count stays truthful.
         assert processed["rescan"]() == pending
         assert deep_scan_calls == [True, True], "rescan repeats the while-afk deep scan"
-        assert processed["ongoing_check"]() is True
+        assert processed["ongoing_check"]() == state.get_ongoing_afk_event.return_value
         # Leave prompted_ongoing_start untouched so the live dialog still appears
         # once the earlier periods have been cleared.
         assert result.prompted_ongoing_start is None
@@ -693,14 +693,14 @@ class TestQueueCountSurvivesTheUserWanderingOff:
 
         args = self._args()
         args.min_active = 10.0
-        assert main._ongoing_check(state, args)() is False
+        assert main._ongoing_check(state, args)() is None
         state.get_ongoing_afk_event.assert_called_once_with(300.0, min_not_afk_duration=10.0)
 
     def test_ongoing_check_hook_reports_a_running_period(self) -> None:
         state = _fake_state()
         state.get_ongoing_afk_event = MagicMock(return_value=_event(10))
 
-        assert main._ongoing_check(state, self._args())() is True
+        assert main._ongoing_check(state, self._args())() is not None
 
 
 class TestOngoingDialogQueue:

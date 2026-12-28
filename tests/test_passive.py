@@ -985,6 +985,58 @@ def test_held_prompts_are_skipped_and_older_ones_shown(monkeypatch: pytest.Monke
     assert asked == [older]
 
 
+def test_a_call_starting_while_a_prompt_is_open_is_not_interrupted(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = []
+    monkeypatch.setattr(main, "prompt", lambda event, *a, **k: asked.append(event) or "lunch")
+    older = aw_core.Event(None, NOW - datetime.timedelta(hours=2), datetime.timedelta(minutes=20), {})
+    call = _passive_group(NOW - datetime.timedelta(minutes=30), NOW - datetime.timedelta(minutes=2))
+    main._process_events(
+        _fake_state(), [older], context="test", hold=_hold(None), rescan=lambda: [call], renew_hold=_hold
+    )
+    assert asked == [older]
+    # Without a rescan, the rest of the queue is looked at again as well.
+    asked.clear()
+    main._process_events(_fake_state(), [older, call], context="test", hold=_hold(None), renew_hold=_hold)
+    assert asked == [older]
+
+
+def _queue_infos(monkeypatch: pytest.MonkeyPatch, state, events, **kwargs) -> tuple[dict | None, dict | None]:
+    """The queue info the first prompt opens with, and the one it is refreshed to."""
+    infos = []
+
+    def fake_prompt(event, recent_events, queue_info=None, refresh=None, **k):  # noqa: ARG001
+        infos.append((queue_info, refresh()["queue_info"]))
+        return None
+
+    monkeypatch.setattr(main, "prompt", fake_prompt)
+    main._process_events(state, events, context="test", rescan=lambda: events, **kwargs)
+    return infos[0]
+
+
+def test_held_periods_are_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    older = aw_core.Event(None, NOW - datetime.timedelta(hours=2), datetime.timedelta(minutes=20), {})
+    call = _passive_group(NOW - datetime.timedelta(minutes=30), NOW - datetime.timedelta(minutes=2))
+    events = [older, call]
+    assert _queue_infos(monkeypatch, _fake_state(), events, hold=_hold(), ongoing_check=lambda: call) == (None, None)
+    opened, refreshed = _queue_infos(monkeypatch, _fake_state(), events, hold=_hold(None))
+    assert opened["total"] == refreshed["total"] == 2
+
+
+def test_an_absence_too_long_to_be_held_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    older = aw_core.Event(None, NOW - datetime.timedelta(hours=5), datetime.timedelta(minutes=20), {})
+    ongoing = aw_core.Event(None, NOW - datetime.timedelta(hours=2), datetime.timedelta(hours=2), {})
+    opened, refreshed = _queue_infos(monkeypatch, _fake_state(), [older], hold=_hold(), ongoing_check=lambda: ongoing)
+    assert opened["total"] == refreshed["total"] == 2
+
+
+def test_periods_logged_unasked_are_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    ordinary = aw_core.Event(None, datetime.datetime(2026, 6, 7, 11, 0, tzinfo=datetime.UTC), 600, {})
+    events = [ordinary, _call_group()]
+    assert _queue_infos(monkeypatch, _fake_state(call_activity="log"), events) == (None, None)
+    opened, refreshed = _queue_infos(monkeypatch, _fake_state(), events)
+    assert opened["total"] == refreshed["total"] == 2
+
+
 def test_live_dialog_is_held_during_a_call(monkeypatch: pytest.MonkeyPatch) -> None:
     shown = []
     monkeypatch.setattr(main, "prompt_ongoing", lambda *a, **k: shown.append(a) or "x")
@@ -1002,6 +1054,24 @@ def test_live_dialog_is_held_during_a_call(monkeypatch: pytest.MonkeyPatch) -> N
     assert result == main._StillAfkResult(None, snoozed=False, deep_scan="keep")
     main._handle_still_afk(state, args, None, hold=_hold(None))
     assert len(shown) == 1
+
+
+def test_the_backfill_at_startup_looks_for_a_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = SimpleNamespace(passive_hold=MagicMock(return_value=_hold()))
+    process = MagicMock(return_value=False)
+    monkeypatch.setattr("sys.argv", ["aw-watcher-afk-prompt", "--backfill-only"])
+    monkeypatch.setattr(main, "load_config", lambda: tomllib.loads(DEFAULT_CONFIG))
+    # The real one changes the locale of the whole test process.
+    monkeypatch.setattr(main, "use_user_time_locale", MagicMock())
+    monkeypatch.setattr(main, "setup_logging", MagicMock())
+    monkeypatch.setattr(main, "ActivityWatchClientWithTimeout", MagicMock())
+    monkeypatch.setattr(main, "get_state_retries", MagicMock(return_value=state))
+    monkeypatch.setattr(main, "_deep_scan", MagicMock(return_value=[]))
+    monkeypatch.setattr(main, "_process_events", process)
+    main.main()
+    process.assert_called_once()
+    assert process.call_args.kwargs["hold"] == _hold()
+    assert process.call_args.kwargs["renew_hold"]() == _hold()
 
 
 def test_the_loop_builds_its_hold_from_the_client() -> None:
