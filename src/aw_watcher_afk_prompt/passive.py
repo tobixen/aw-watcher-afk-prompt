@@ -312,6 +312,8 @@ def group_passive_gaps(
     web_events: Sequence[aw_core.Event],
     detection: PassiveDetection,
     seen: Iterable[tuple[datetime.datetime, datetime.datetime]],
+    window_events_around: Mapping[datetime.datetime, Sequence[aw_core.Event]] | None = None,
+    web_events_around: Mapping[datetime.datetime, Sequence[aw_core.Event]] | None = None,
 ) -> list[aw_core.Event]:
     """Group the absences spent in a passive activity, so each activity is asked about once.
 
@@ -325,6 +327,12 @@ def group_passive_gaps(
     Ordinary absences are returned as they are, carrying what was in front of the
     user (for the dialog's "call/video" button) unless a pattern already knows it.
     ``seen`` holds (start, end) pairs of answered periods.
+
+    ``window_events`` and ``web_events`` count for every absence. Further events
+    that tell about a single one go into ``window_events_around`` and
+    ``web_events_around``, by the start of that absence: the window left last
+    before an absence is taken as the one it began in, so a call window from
+    around another absence would make a call of it.
     """
     gaps = sorted(gaps, key=lambda g: g.timestamp)
     if not detection.enabled:
@@ -332,10 +340,12 @@ def group_passive_gaps(
     seen = list(seen)
     result: list[aw_core.Event] = []
     for gap in gaps:
-        sighting = classify_gap(gap, window_events, web_events, detection)
+        windows = [*window_events, *(window_events_around or {}).get(gap.timestamp, ())]
+        tabs = [*web_events, *(web_events_around or {}).get(gap.timestamp, ())]
+        sighting = classify_gap(gap, windows, tabs, detection)
         if sighting is None or gap.duration > MAX_HOLD:
             # Nothing to teach about a window a pattern already recognises.
-            context = gap_context(gap, window_events, web_events) if sighting is None else None
+            context = gap_context(gap, windows, tabs) if sighting is None else None
             result.append(aw_core.Event(None, gap.timestamp, gap.duration, {**gap.data, _CONTEXT: context}))
             continue
         part = aw_core.Event(None, gap.timestamp, gap.duration, {**public_data(gap.data), PASSIVE_KEY: sighting.title})

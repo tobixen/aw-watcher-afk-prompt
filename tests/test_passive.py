@@ -472,10 +472,12 @@ def _client(
     inst.passive = detection
     inst.last_answer_at = None
 
-    def get_events(bucket_id, limit=100, start=None, end=None):  # noqa: ARG001
+    def get_events(bucket_id, limit=100, start=None, end=None):
         events = {inst.afk_bucket_id: afk, inst.window_bucket_id: windows}.get(bucket_id, tabs or [])
         if start is not None:
             events = [e for e in events if e.timestamp + e.duration >= start]
+        if end is not None:
+            events = [e for e in events if e.timestamp <= end]
         return sorted(events, key=lambda e: e.timestamp, reverse=True)[:limit]
 
     inst.client.get_events.side_effect = get_events
@@ -555,6 +557,148 @@ def test_scan_finds_a_call_in_an_unfocused_browser() -> None:
     tabs = [_tab(0, 3000, JITSI_TAB, "https://meet.jit.si/weekly", audible=True)]
     found = _scan(_client(afk, windows, _default(), tabs=tabs))
     assert [f.data.get(PASSIVE_KEY) for f in found] == [JITSI_TAB]
+
+
+# Without backfill a scan covers the newest few AFK events only, but absences
+# deferred by earlier scans are still reported by it.
+
+
+def _scan_shallow(client: AWAfkPromptClient) -> list[aw_core.Event]:
+    return list(client.get_new_afk_events_to_note(seconds=60, durration_thresh=300, include_while_afk=True))
+
+
+def _client_with_a_deferred_call(in_browser: bool = False) -> AWAfkPromptClient:
+    """The absences of a call were deferred, and the AFK feed has since moved on."""
+    afk, windows = _call_morning()
+    tabs = None
+    if in_browser:
+        windows = [_window(0, 3000, "notes.md - GNU Emacs", app="emacs")]
+        tabs = [_tab(0, 2400, JITSI_TAB, "https://meet.jit.si/weekly", audible=True)]
+    client = _client(afk, windows, _default(), tabs=tabs)
+    assert _scan_shallow(client) == []
+    afk += [_afk(4000 + 100 * i, 90, "not-afk") for i in range(20)]
+    windows.append(_window(4000, 2000, "mail"))
+    return client
+
+
+def _fetches(client: AWAfkPromptClient, bucket_id: str) -> list[dict]:
+    return [c.kwargs for c in client.client.get_events.call_args_list if c.args[0] == bucket_id]
+
+
+@pytest.mark.parametrize(("in_browser", "title"), [(False, JITSI), (True, JITSI_TAB)])
+def test_deferred_absences_of_a_call_are_one_question(in_browser: bool, title: str) -> None:
+    found = _scan_shallow(_client_with_a_deferred_call(in_browser))
+    assert [(f.timestamp, _end(f), f.data.get(PASSIVE_KEY)) for f in found] == [(_at(600), _at(2320), title)]
+
+
+def test_events_around_a_deferred_absence_are_fetched_once_and_bounded() -> None:
+    client = _client_with_a_deferred_call(in_browser=True)
+    buckets = (client.window_bucket_id, *client.web_bucket_ids)
+    for bucket in buckets:
+        around = [f for f in _fetches(client, bucket) if "end" in f]
+        assert len(around) == 3  # one for each absence
+        assert all(f["end"] - f["start"] < datetime.timedelta(minutes=30) for f in around)
+    client.client.get_events.reset_mock()
+    assert len(_scan_shallow(client)) == len(_scan_shallow(client)) == 1
+    for bucket in buckets:
+        # Only the newest batch, once per scan.
+        assert [f["start"] >= _at(4000) for f in _fetches(client, bucket)] == [True, True]
+
+
+def test_only_the_beginning_of_a_very_long_deferred_absence_is_fetched() -> None:
+    client = _client([], [], _default())
+    client.state._deferred = [_gap(600, 3 * 24 * 3600)]
+    _scan_shallow(client)
+    _, around = _fetches(client, client.window_bucket_id)
+    assert around["end"] == _at(600) + MAX_HOLD
+
+
+def test_a_failed_fetch_around_a_deferred_absence_is_tried_again() -> None:
+    from requests.exceptions import ConnectionError
+
+    client = _client_with_a_deferred_call()
+    client.state.deferred_context.clear()  # as if the server had been down since they were deferred
+    working = client.client.get_events.side_effect
+
+    def failing(bucket_id, **kwargs):
+        if kwargs.get("end") is not None:
+            raise ConnectionError("down")
+        return working(bucket_id, **kwargs)
+
+    client.client.get_events.side_effect = failing
+    assert len(_scan_shallow(client)) == 3
+    client.client.get_events.side_effect = working
+    assert len(_scan_shallow(client)) == 1
+
+
+def test_a_failed_fetch_does_not_hide_what_is_known_about_other_absences() -> None:
+    from requests.exceptions import ConnectionError
+
+    client = _client_with_a_deferred_call()
+    del client.state.deferred_context[(_at(600), client.window_bucket_id)]
+    client.client.get_events.side_effect = _failing_when(client, lambda kwargs: "end" in kwargs, ConnectionError)
+    found = _scan_shallow(client)
+    assert [(f.timestamp, f.data.get(PASSIVE_KEY)) for f in found] == [(_at(600), None), (_at(1060), JITSI)]
+
+
+# An ordinary absence a day after the call, with no window reported around it.
+LATER = 100_000
+
+
+def _failing_when(client: AWAfkPromptClient, condition, error: type[Exception]):
+    """get_events, raising ``error`` for window and browser fetches whose arguments meet ``condition``."""
+    working = client.client.get_events.side_effect
+
+    def get_events(bucket_id, **kwargs):
+        if bucket_id != client.afk_bucket_id and condition(kwargs):
+            raise error("down")
+        return working(bucket_id, **kwargs)
+
+    return get_events
+
+
+@pytest.mark.parametrize("in_browser", [False, True])
+@pytest.mark.parametrize("trouble", ["scan fetch fails", "context fetch fails", "nothing reported"])
+def test_a_deferred_call_says_nothing_about_a_later_absence(trouble: str, in_browser: bool) -> None:
+    from requests.exceptions import ConnectionError
+
+    afk, windows = _call_morning()
+    windows.pop()  # the call window is the last one reported
+    tabs = None
+    if in_browser:
+        windows = [_window(0, 2400, "notes.md - GNU Emacs", app="emacs")]
+        tabs = [_tab(0, 2400, JITSI_TAB, "https://meet.jit.si/weekly", audible=True)]
+    client = _client(afk, windows, _default(), tabs=tabs)
+    assert _scan_shallow(client) == []
+    afk += [_afk(4000 + 100 * i, 90, "not-afk") for i in range(20)]
+    afk += [_afk(LATER - 600, 600, "not-afk"), _afk(LATER + 1000, 600, "not-afk")]
+
+    if trouble == "scan fetch fails":
+        client.client.get_events.side_effect = _failing_when(client, lambda k: "end" not in k, ConnectionError)
+        found = _scan(client)
+    else:
+        if trouble == "context fetch fails":
+            client.client.get_events.side_effect = _failing_when(
+                client, lambda k: "end" in k and k["start"] > _at(LATER / 2), ConnectionError
+            )
+        _scan_shallow(client)  # defers the later absence as well
+        found = _scan_shallow(client)
+
+    (later,) = [f for f in found if f.timestamp == _at(LATER)]
+    assert later.data.get(PASSIVE_KEY) is None
+    assert context_of(later) is None
+    # ... while the call itself is still one question.
+    call = [(f.timestamp, _end(f)) for f in found if f.data.get(PASSIVE_KEY)]
+    assert call == [(_at(600), _at(2320))]
+
+
+def test_events_around_an_answered_deferred_absence_are_dropped() -> None:
+    client = _client_with_a_deferred_call()
+    (group,) = _scan_shallow(client)
+    assert client.state.deferred_context
+    client.post_event(group, "standup")
+    assert _scan_shallow(client) == []
+    assert client.state.deferred_context == {}
 
 
 # ---------------------------------------------------------------------------

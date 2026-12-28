@@ -20,8 +20,10 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError, Timeout
 
 from aw_watcher_afk_prompt.passive import (
+    MAX_HOLD,
     NO_HOLD,
     PASSIVE_KEY,
+    WEB_SLACK,
     LearnedPatterns,
     PassiveDetection,
     PassiveHold,
@@ -992,7 +994,46 @@ class AWAfkPromptClient:
                 )
             except Exception:
                 logger.warning(f"Failed to fetch browser events from {bucket}, skipping")
-        yield from group_passive_gaps(gaps, window_events, web_events, self.passive, self.state.seen_intervals())
+        # Run the scan before looking at the deferred absences: it drops the answered ones.
+        gaps = list(gaps)
+        yield from group_passive_gaps(
+            gaps,
+            window_events,
+            web_events,
+            self.passive,
+            self.state.seen_intervals(),
+            window_events_around=self._events_around_deferred([self.window_bucket_id] if self.window_bucket_id else []),
+            web_events_around=self._events_around_deferred(self.web_bucket_ids),
+        )
+
+    def _events_around_deferred(self, buckets: Iterable[str]) -> dict[datetime.datetime, list[aw_core.Event]]:
+        """The window or browser events around each deferred absence, by its start.
+
+        Those may be older than the range a scan fetches. They are in the past, so
+        the events around each one are fetched only once, and only for as long as an
+        absence can count as part of a passive activity (MAX_HOLD).
+        """
+        margin = max(self._presence, self.passive.glance, WEB_SLACK)
+        context = self.state.deferred_context
+        around: dict[datetime.datetime, list[aw_core.Event]] = {}
+        for bucket in buckets:
+            failed = False
+            for start, end in self.state.deferred_intervals():
+                key = (start, bucket)
+                if key not in context and not failed:
+                    try:
+                        context[key] = self.client.get_events(
+                            bucket,
+                            limit=fetch_limit_for(self.history_limit),
+                            start=start - margin,
+                            end=min(end, start + MAX_HOLD),
+                        )
+                    except Exception:
+                        # Not asked again in this scan: each request may take until its timeout.
+                        failed = True
+                        logger.warning(f"Failed to fetch events around a deferred gap from {bucket}, will retry")
+                around.setdefault(start, []).extend(context.get(key, []))
+        return around
 
     @property
     def _presence(self) -> datetime.timedelta:
@@ -1076,6 +1117,9 @@ class AWAfkPromptState:
         # Kept in memory so they are re-presented the next time the user is at the
         # keyboard, rather than being silently discarded.
         self._deferred: list[aw_core.Event] = []
+        # The window and browser events around each deferred gap, by its start and the
+        # bucket (see AWAfkPromptClient._events_around_deferred).
+        self.deferred_context: dict[tuple[datetime.datetime, str], list[aw_core.Event]] = {}
         # AFK-event starts for which we've already logged a gap-start advance, so a
         # still-pending gap doesn't re-log "Advancing gap start" at INFO every poll.
         self._logged_advances: set[datetime.datetime] = set()
@@ -1126,6 +1170,10 @@ class AWAfkPromptState:
         if self.seen_store:
             seen += self.seen_store.intervals()
         return seen
+
+    def deferred_intervals(self) -> list[tuple[datetime.datetime, datetime.datetime]]:
+        """(start, end) of every gap deferred until it is answered."""
+        return [(g.timestamp, g.timestamp + g.duration) for g in self._deferred]
 
     def _unanswered_parts(self, gap: aw_core.Event) -> list[aw_core.Event]:
         """The parts of ``gap`` that no seen event covers."""
@@ -1295,6 +1343,7 @@ class AWAfkPromptState:
         if self._deferred:
             logger.info(f"Re-presenting {len(self._deferred)} deferred gap(s) that expired from depth window")
         deferred_timestamps = {g.timestamp for g in self._deferred}
+        self.deferred_context = {k: v for k, v in self.deferred_context.items() if k[0] in deferred_timestamps}
         for gap in self._deferred:
             yield gap
 
