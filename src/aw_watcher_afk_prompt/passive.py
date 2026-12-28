@@ -56,6 +56,9 @@ _CALL_ACTIVITY_CHOICES = ("ask", "log")
 DEFAULT_MERGE = datetime.timedelta(minutes=15)
 DEFAULT_GLANCE = datetime.timedelta(seconds=90)
 
+# How long a quiet window watcher still means nothing (default presence_timeout).
+DEFAULT_PRESENCE = datetime.timedelta(minutes=5)
+
 # Applications whose name says nothing about what is in them: a pattern for the
 # whole application would make every browser tab or terminal a call.
 _GENERIC_APPS = re.compile(
@@ -199,18 +202,27 @@ def tab_sighting(tab: aw_core.Event, detection: PassiveDetection) -> Sighting | 
     return Sighting(title, pattern.activity) if pattern else None
 
 
+def _windows_before(
+    start: datetime.datetime, window_events: Iterable[aw_core.Event], max_age: datetime.timedelta
+) -> list[aw_core.Event]:
+    """The windows in focus up to ``start`` and at most ``max_age`` before it, the last one last."""
+    return sorted((w for w in window_events if w.timestamp <= start and _end(w) >= start - max_age), key=_by_end)
+
+
 def classify_gap(
     gap: aw_core.Event,
     window_events: Sequence[aw_core.Event],
     web_events: Sequence[aw_core.Event],
     detection: PassiveDetection,
+    presence: datetime.timedelta = DEFAULT_PRESENCE,
 ) -> Sighting | None:
     """The passive activity the user was in during ``gap``, if any.
 
     In order:
 
     - the window in focus when the absence began (the window watcher on Wayland
-      stops reporting while the user is AFK, so that is all it says);
+      stops reporting while the user is AFK, so that is all it says), unless it
+      was last reported more than ``presence`` before: then the watcher had died;
     - a matching window left at most ``detection.glance`` before: a look at the
       chat just before sitting back to listen does not end a call;
     - a matching window reported during the gap (watchers that keep reporting
@@ -223,7 +235,7 @@ def classify_gap(
     if not detection.enabled:
         return None
     start, end = gap.timestamp, _end(gap)
-    before = sorted((w for w in window_events if w.timestamp <= start), key=_by_end)
+    before = _windows_before(start, window_events, max(presence, detection.glance))
     if before and (sighting := window_sighting(before[-1], detection)):
         return sighting
     for window in reversed(before):
@@ -242,18 +254,22 @@ def classify_gap(
 
 
 def gap_context(
-    gap: aw_core.Event, window_events: Sequence[aw_core.Event], web_events: Sequence[aw_core.Event]
+    gap: aw_core.Event,
+    window_events: Sequence[aw_core.Event],
+    web_events: Sequence[aw_core.Event],
+    presence: datetime.timedelta = DEFAULT_PRESENCE,
 ) -> dict[str, str] | None:
     """What was in front of the user when ``gap`` began: window title and app, and
     the tab's URL when that window was the browser showing it.
 
-    For the dialog's "call/video" button, which learns a pattern from it.
+    None when no window was reported within ``presence`` before the gap. For the
+    dialog's "call/video" button, which learns a pattern from it.
     """
     start = gap.timestamp
-    before = [w for w in window_events if w.timestamp <= start]
+    before = _windows_before(start, window_events, presence)
     if not before:
         return None
-    window = max(before, key=_by_end)
+    window = before[-1]
     context = {"title": window.data.get("title", ""), "app": window.data.get("app", "")}
     tabs = [t for t in web_events if t.timestamp <= start <= _end(t) + WEB_SLACK]
     for tab in sorted(tabs, key=lambda t: t.timestamp, reverse=True):
@@ -314,6 +330,7 @@ def group_passive_gaps(
     seen: Iterable[tuple[datetime.datetime, datetime.datetime]],
     window_events_around: Mapping[datetime.datetime, Sequence[aw_core.Event]] | None = None,
     web_events_around: Mapping[datetime.datetime, Sequence[aw_core.Event]] | None = None,
+    presence: datetime.timedelta = DEFAULT_PRESENCE,
 ) -> list[aw_core.Event]:
     """Group the absences spent in a passive activity, so each activity is asked about once.
 
@@ -332,7 +349,8 @@ def group_passive_gaps(
     that tell about a single one go into ``window_events_around`` and
     ``web_events_around``, by the start of that absence: the window left last
     before an absence is taken as the one it began in, so a call window from
-    around another absence would make a call of it.
+    around another absence would make a call of it. A window left more than
+    ``presence`` (the presence_timeout) before an absence says nothing about it.
     """
     gaps = sorted(gaps, key=lambda g: g.timestamp)
     if not detection.enabled:
@@ -342,10 +360,10 @@ def group_passive_gaps(
     for gap in gaps:
         windows = [*window_events, *(window_events_around or {}).get(gap.timestamp, ())]
         tabs = [*web_events, *(web_events_around or {}).get(gap.timestamp, ())]
-        sighting = classify_gap(gap, windows, tabs, detection)
+        sighting = classify_gap(gap, windows, tabs, detection, presence)
         if sighting is None or gap.duration > MAX_HOLD:
             # Nothing to teach about a window a pattern already recognises.
-            context = gap_context(gap, windows, tabs) if sighting is None else None
+            context = gap_context(gap, windows, tabs, presence) if sighting is None else None
             result.append(aw_core.Event(None, gap.timestamp, gap.duration, {**gap.data, _CONTEXT: context}))
             continue
         part = aw_core.Event(None, gap.timestamp, gap.duration, {**public_data(gap.data), PASSIVE_KEY: sighting.title})

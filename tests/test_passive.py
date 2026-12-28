@@ -264,6 +264,23 @@ def test_call_window_reported_during_the_gap_counts() -> None:
     assert classify_gap(_gap(600, 400), windows, [], _default()) == Sighting(JITSI, "video-call")
 
 
+def test_a_window_left_long_before_the_absence_says_nothing_about_it() -> None:
+    # The window watcher died during a call, and the user left a day later.
+    windows = [_window(0, 600, JITSI)]
+    assert classify_gap(_gap(100_000, 400), windows, [], _default()) is None
+    (gap,) = _group([_gap(100_000, 400)], windows)
+    assert suggestion_of(gap) is None
+    assert context_of(gap) is None, "nor is it suggested for the Call/video button"
+
+
+def test_a_window_watcher_lagging_a_little_still_counts() -> None:
+    windows = [_window(0, 600, JITSI)]
+    assert classify_gap(_gap(600 + 299, 400), windows, [], _default()) == Sighting(JITSI, "video-call")
+    assert classify_gap(_gap(600 + 301, 400), windows, [], _default()) is None
+    minute = datetime.timedelta(minutes=1)
+    assert classify_gap(_gap(600 + 299, 400), windows, [], _default(), presence=minute) is None
+
+
 def test_call_window_after_the_gap_does_not_count() -> None:
     windows = [_window(0, 1200, "terminal"), _window(1600, 300, JITSI)]
     assert classify_gap(_gap(1200, 400), windows, [], _default()) is None

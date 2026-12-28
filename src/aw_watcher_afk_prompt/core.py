@@ -1004,6 +1004,7 @@ class AWAfkPromptClient:
             self.state.seen_intervals(),
             window_events_around=self._events_around_deferred([self.window_bucket_id] if self.window_bucket_id else []),
             web_events_around=self._events_around_deferred(self.web_bucket_ids),
+            presence=self._presence,
         )
 
     def _events_around_deferred(self, buckets: Iterable[str]) -> dict[datetime.datetime, list[aw_core.Event]]:
