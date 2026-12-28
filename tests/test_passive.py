@@ -20,6 +20,7 @@ from aw_watcher_afk_prompt.config import DEFAULT_CONFIG
 from aw_watcher_afk_prompt.core import DATA_KEY, AWAfkPromptClient, AWAfkPromptState
 from aw_watcher_afk_prompt.passive import (
     DEFAULT_ACTIVITY,
+    MAX_GROUP_AWAY,
     MAX_HOLD,
     PASSIVE_KEY,
     LearnedPatterns,
@@ -337,8 +338,8 @@ def _call_morning() -> tuple[list[aw_core.Event], list[aw_core.Event]]:
     return afk, windows
 
 
-def _group(gaps, windows, tabs=(), seen=(), **kwargs) -> list[aw_core.Event]:
-    return group_passive_gaps(gaps, windows, list(tabs), _default(**kwargs), seen=list(seen))
+def _group(gaps, windows, tabs=(), seen=(), answered=(), **kwargs) -> list[aw_core.Event]:
+    return group_passive_gaps(gaps, windows, list(tabs), _default(**kwargs), seen=list(seen), answered=answered)
 
 
 def test_absences_of_one_call_are_asked_about_once_but_kept_apart() -> None:
@@ -373,6 +374,37 @@ def test_ordinary_gaps_pass_through() -> None:
     assert all(PASSIVE_KEY not in g.data for g in grouped)
     assert parts_of(grouped[0]) == [grouped[0]]
     assert suggestion_of(grouped[0]) is None
+
+
+def test_a_night_in_pieces_is_one_question_without_a_suggestion() -> None:
+    # A paused player in focus, and something touching the machine every 80 minutes.
+    starts = [600 + i * 4860 for i in range(6)]
+    windows = [_window(s - 60, 60, "MPlayer", app="MPlayer") for s in starts]
+    (night,) = _group([_gap(s, 4800) for s in starts], windows)
+    assert len(parts_of(night)) == 6
+    assert suggestion_of(night) is None, "not filled in, and never logged unasked"
+    (evening,) = _group([_gap(s, 4800) for s in starts[:3]], windows)
+    assert suggestion_of(evening) == "watching-video"
+    assert MAX_GROUP_AWAY == 3 * datetime.timedelta(seconds=4800)
+
+
+def test_what_was_already_answered_counts_towards_the_limit() -> None:
+    # The watcher runs through the night: each pair of pieces is answered or
+    # logged before the next one comes.
+    starts = [600 + i * 4860 for i in range(6)]
+    windows = [_window(s - 60, 60, "film.mkv - mpv", app="mpv") for s in starts]
+    answered: list[aw_core.Event] = []
+    suggested = []
+    for s in starts:
+        (group,) = _group([_gap(s, 4800)], windows, answered=answered)
+        suggested.append(suggestion_of(group))
+        answered += parts_of(group)
+    assert suggested == ["watching-video"] * 3 + [None] * 3
+    # ... but neither the film of the evening before nor a call does.
+    (later,) = _group([_gap(starts[-1] + 9000, 4800)], [_window(starts[-1] + 8940, 60, "MPlayer")], answered=answered)
+    assert suggestion_of(later) == "watching-video"
+    (call,) = _group([_gap(starts[-1] + 4860, 4800)], [_window(starts[-1] + 4800, 60, JITSI)], answered=answered)
+    assert suggestion_of(call) == "video-call"
 
 
 def test_different_kinds_of_passive_activity_are_not_grouped() -> None:

@@ -43,6 +43,13 @@ _CONTEXT = "_context"  # the window/tab in front of the user, for teaching a pat
 # anything for that long, so the film may well have ended and the user gone to bed.
 MAX_HOLD = datetime.timedelta(minutes=90)
 
+# After this much time away in one activity, absences already answered included,
+# no activity is suggested any more (and so nothing more is logged unasked): a
+# paused player left in focus, and something touching the machine now and then,
+# would otherwise make a night's sleep one long film. The longest real film
+# evening or call seen in 20 months had 2 h 11 min away.
+MAX_GROUP_AWAY = datetime.timedelta(hours=4)
+
 # How long the browser extension may go without reporting and still be "there":
 # it heartbeats the active tab about once a minute.
 WEB_SLACK = datetime.timedelta(minutes=2)
@@ -320,13 +327,32 @@ def context_of(event: aw_core.Event) -> dict[str, str] | None:
 
 
 def suggestion_of(event: aw_core.Event) -> str | None:
-    """The activity suggested for a passive group, or None for an ordinary absence."""
+    """The activity suggested for a passive group, or None for an ordinary absence or a very long group."""
     return event.data.get(_SUGGESTION)
 
 
 def public_data(data: Mapping) -> dict:
     """``data`` without this watcher's private keys, fit to be posted."""
     return {k: v for k, v in data.items() if not k.startswith("_")}
+
+
+def _answered_right_before(
+    group: aw_core.Event, answered: Iterable[aw_core.Event], detection: PassiveDetection
+) -> datetime.timedelta:
+    """The away time already answered for in the activity ``group`` goes on with.
+
+    ``answered`` are posted passive absences, which carry the title they were
+    recognised by; one recognised by its application only passes for any activity.
+    """
+    away = datetime.timedelta()
+    start = group.timestamp
+    for event in sorted((e for e in answered if e.timestamp < start), key=_end, reverse=True):
+        pattern = detection.match(event.data[PASSIVE_KEY])
+        if start - _end(event) > detection.merge or (pattern and pattern.activity != suggestion_of(group)):
+            break
+        away += event.duration
+        start = event.timestamp
+    return away
 
 
 def group_passive_gaps(
@@ -338,6 +364,7 @@ def group_passive_gaps(
     window_events_around: Mapping[datetime.datetime, Sequence[aw_core.Event]] | None = None,
     web_events_around: Mapping[datetime.datetime, Sequence[aw_core.Event]] | None = None,
     presence: datetime.timedelta = DEFAULT_PRESENCE,
+    answered: Iterable[aw_core.Event] = (),
 ) -> list[aw_core.Event]:
     """Group the absences spent in a passive activity, so each activity is asked about once.
 
@@ -346,7 +373,10 @@ def group_passive_gaps(
     spanning the first one's start to the last one's end, for the prompt, with
     the absences themselves kept as its parts, for posting. A period already
     answered between two absences keeps them apart. An absence longer than
-    MAX_HOLD counts as an ordinary one, whatever was on the screen when it began.
+    MAX_HOLD counts as an ordinary one, whatever was on the screen when it began,
+    and a group with more than MAX_GROUP_AWAY away suggests no activity. What was
+    already ``answered`` (posted events) of the same activity right before counts
+    towards that.
 
     Ordinary absences are returned as they are, carrying what was in front of the
     user (for the dialog's "call/video" button) unless a pattern already knows it.
@@ -384,6 +414,11 @@ def group_passive_gaps(
                 continue
         data = {PASSIVE_KEY: sighting.title, _SUGGESTION: sighting.activity, _PARTS: [part]}
         result.append(aw_core.Event(None, gap.timestamp, gap.duration, data))
+    answered = [e for e in answered if PASSIVE_KEY in e.data]
+    for event in filter(is_group, result):
+        away = sum((p.duration for p in parts_of(event)), datetime.timedelta())
+        if away + _answered_right_before(event, answered, detection) > MAX_GROUP_AWAY:
+            del event.data[_SUGGESTION]
     return result
 
 

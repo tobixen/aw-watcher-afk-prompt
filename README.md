@@ -176,9 +176,10 @@ window of up to `call_glance` seconds (default 90) does not end it.
   each absence separately, so the bucket still holds away time only; **Split**
   starts with one line per absence, so you can answer "coffee" for one of them.
 - **An absence of more than 90 minutes is asked about on its own**, with nothing
-  filled in: the film may have ended and you gone to bed.
+  filled in: the film may have ended and you gone to bed. Nor is anything
+  filled in once one film or call adds up to more than four hours away.
 - With `call_activity = "log"`, the suggested activity is posted without asking,
-  except for those absences of more than 90 minutes.
+  except for those with nothing filled in.
 
 Each absence posted this way also carries the title of the window or tab it was
 recognised by, under `passive` (titles can name a meeting or a customer).

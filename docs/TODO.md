@@ -22,11 +22,6 @@ This document tracks planned improvements, known issues, and future work for the
     window closed within `call_glance` seconds before you left, like a player
     that exits at the end of the film: the window feed does not say whether
     it was closed or only glanced away from.
-- [ ] A night broken into pieces can still count as one long film
-  - The 90-minute limit is per absence. With a paused player left in focus and
-    something touching the machine at least every 90 minutes, each piece
-    passes and all are grouped into one prompt. Limiting the whole group
-    would also break up a genuine evening of films or a long call.
 - [ ] A tab that starts playing while you are away makes a film of the absence
   - A window has to come into focus within 90 seconds of the start of an
     absence to count, but an audible browser tab counts whenever it is heard: a
