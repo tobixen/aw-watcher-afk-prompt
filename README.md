@@ -175,22 +175,26 @@ window of up to `call_glance` seconds (default 90) does not end it.
   activity its pattern suggests already filled in. The answer is posted for
   each absence separately, so the bucket still holds away time only; **Split**
   starts with one line per absence, so you can answer "coffee" for one of them.
-- With `call_activity = "log"`, the suggested activity is posted without asking.
+- **An absence of more than 90 minutes is asked about on its own**, with nothing
+  filled in: the film may have ended and you gone to bed.
+- With `call_activity = "log"`, the suggested activity is posted without asking,
+  except for those absences of more than 90 minutes.
 
 Each absence posted this way also carries the title of the window or tab it was
 recognised by, under `passive` (titles can name a meeting or a customer).
 
 The default `passive_patterns` recognise Jitsi Meet rooms, Google Meet, Zoom
 meetings and webinars, Microsoft Teams meetings and calls and Slack huddles
-("video call"), and MPlayer, mpv, VLC, YouTube and Netflix ("watching video").
+(`video-call`), and MPlayer, mpv, VLC, YouTube and Netflix (`watching-video`).
 Each entry is `[regular expression, suggested activity]`, searched for
-case-insensitively. Only the Jitsi titles have been checked against real data;
-titles differ between versions and languages, so check what yours say while in
-a call. An empty list turns the feature off. For a platform it does not know,
-press **Call/video…** in the prompt: it suggests a pattern for the window you
-were in (the browser tab's host, the application's name, or for a browser or
-terminal the window title), and keeps what you
-confirm in `passive_patterns.json` next to `abbreviations.json`.
+case-insensitively. The default activities are single words, as answers may be
+read as space-separated keywords. Only the Jitsi titles have been checked
+against real data; titles differ between versions and languages, so check what
+yours say while in a call. An empty list turns the feature off. For a platform
+it does not know, press **Call/video…** in the prompt: it suggests a pattern
+for the window you were in (the browser tab's host, the application's name, or
+for a browser or terminal the window title), and keeps what you confirm in
+`passive_patterns.json` next to `abbreviations.json`.
 
 ## Contributing
 

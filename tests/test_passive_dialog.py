@@ -83,7 +83,7 @@ def test_call_video_button_learns_the_window_and_fills_in_the_activity(nonmodal,
     dialog = _dialog(nonmodal, teach=lambda p, a: learned.append((p, a)), teach_pattern=r"meet\.example\.com")
     assert "Call/video…" in _buttons(dialog)
     dialog.teach_passive()
-    assert offered == [(r"meet\.example\.com", "video call")]
+    assert offered == [(r"meet\.example\.com", "video-call")]
     assert learned == [(r"meet\.example\.com", "customer call")]
     assert dialog.entry.get() == "customer call"
 
@@ -91,7 +91,7 @@ def test_call_video_button_learns_the_window_and_fills_in_the_activity(nonmodal,
 def test_a_refused_pattern_is_reported_and_nothing_filled_in(nonmodal, monkeypatch) -> None:
     class FakeTeach:
         def __init__(self, *a) -> None:  # noqa: ARG002
-            self.result = ("([", "video call")
+            self.result = ("([", "video-call")
 
     errors = []
     monkeypatch.setattr(aw_dialog, "TeachPassiveDialog", FakeTeach)
@@ -127,15 +127,15 @@ def modal(monkeypatch) -> list:
 
 def test_split_starts_with_one_line_per_absence(modal) -> None:
     lines = [
-        ActivityLine("video call", START, 12),
-        ActivityLine("video call", START + timedelta(minutes=12), 20),
+        ActivityLine("video-call", START, 12),
+        ActivityLine("video-call", START + timedelta(minutes=12), 20),
     ]
     seen = []
     modal.append(lambda d: seen.append([(a.description, a.start_time, a.duration_minutes) for a in d.activities]))
     modal.append(lambda d: d.ok())
     result = ask_split_activities("t", "p", START, 32 * 60.0, [], parent=aw_dialog.get_root(), initial_lines=lines)
-    assert seen == [[("video call", START, 12), ("video call", START + timedelta(minutes=12), 20)]]
-    assert [a.description for a in result] == ["video call", "video call"]
+    assert seen == [[("video-call", START, 12), ("video-call", START + timedelta(minutes=12), 20)]]
+    assert [a.description for a in result] == ["video-call", "video-call"]
 
 
 def test_the_suggested_activity_is_filled_in_while_the_dialog_is_open(monkeypatch) -> None:
@@ -155,6 +155,6 @@ def test_the_suggested_activity_is_filled_in_while_the_dialog_is_open(monkeypatc
         aw_dialog.root.after(50, answer)
 
     aw_dialog.root.after(50, answer)
-    result = aw_dialog.ask_string("t", "p", [], initial_value="video call")
-    assert seen == ["video call"]
-    assert result == "video call with Acme"
+    result = aw_dialog.ask_string("t", "p", [], initial_value="video-call")
+    assert seen == ["video-call"]
+    assert result == "video-call with Acme"

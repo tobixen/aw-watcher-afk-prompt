@@ -11,6 +11,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 import appdirs
 
+from aw_watcher_afk_prompt.passive import DEFAULT_ACTIVITY
 from aw_watcher_afk_prompt.widgets import EnhancedEntry, PointerMonitorPlacement, flush_closed_windows
 
 logger = logging.getLogger(__name__)
@@ -713,7 +714,7 @@ class AWAfkPromptDialog(PointerMonitorPlacement, simpledialog.Dialog):
 
     def teach_passive(self, event=None):  # noqa: ARG002
         """Learn the window the user was in as a call or video, and answer with its activity."""
-        dialog = TeachPassiveDialog(self, self.teach_pattern, self.entry.get().strip() or "video call")
+        dialog = TeachPassiveDialog(self, self.teach_pattern, self.entry.get().strip() or DEFAULT_ACTIVITY)
         if dialog.result is None:
             return
         pattern, activity = dialog.result

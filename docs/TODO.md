@@ -16,8 +16,17 @@ This document tracks planned improvements, known issues, and future work for the
     on the microphone, camera or speakers) would catch them.
 - [ ] A call window left focused after a call keeps looking like a call
   - Leave for lunch with the call window still in focus and the absence is
-    taken as part of the call: asked about with "video call" filled in, or with
-    `call_activity = "log"`, logged as the call without asking.
+    taken as part of the call: asked about with `video-call` filled in, or with
+    `call_activity = "log"`, logged as the call without asking. Only an
+    absence of more than 90 minutes is kept out of it. The same goes for a
+    window closed within `call_glance` seconds before you left, like a player
+    that exits at the end of the film: the window feed does not say whether
+    it was closed or only glanced away from.
+- [ ] A night broken into pieces can still count as one long film
+  - The 90-minute limit is per absence. With a paused player left in focus and
+    something touching the machine at least every 90 minutes, each piece
+    passes and all are grouped into one prompt. Limiting the whole group
+    would also break up a genuine evening of films or a long call.
 - [ ] Multi-monitor placement under Wayland
   - The dialogs open centred on the monitor holding the mouse pointer, but
     under Wayland the pointer position comes from XWayland, which only learns

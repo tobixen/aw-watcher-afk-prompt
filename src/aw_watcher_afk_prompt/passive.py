@@ -38,7 +38,9 @@ _CONTEXT = "_context"  # the window/tab in front of the user, for teaching a pat
 
 # The dialog about the current absence waits while a passive activity goes on,
 # but no longer than this (meetings last 10-65 minutes; a longer one may well be
-# one the user worked through, and can then split the answer).
+# one the user worked through, and can then split the answer). A single absence
+# longer than this is not taken as part of the activity either: nobody touched
+# anything for that long, so the film may well have ended and the user gone to bed.
 MAX_HOLD = datetime.timedelta(minutes=90)
 
 # How long the browser extension may go without reporting and still be "there":
@@ -46,7 +48,7 @@ MAX_HOLD = datetime.timedelta(minutes=90)
 WEB_SLACK = datetime.timedelta(minutes=2)
 
 # What a pattern learned from the dialog suggests unless the user says otherwise.
-DEFAULT_ACTIVITY = "video call"
+DEFAULT_ACTIVITY = "video-call"
 
 _CALL_ACTIVITY_CHOICES = ("ask", "log")
 
@@ -317,11 +319,12 @@ def group_passive_gaps(
     activity), at most ``detection.merge`` apart, become one group: an event
     spanning the first one's start to the last one's end, for the prompt, with
     the absences themselves kept as its parts, for posting. A period already
-    answered between two absences keeps them apart.
+    answered between two absences keeps them apart. An absence longer than
+    MAX_HOLD counts as an ordinary one, whatever was on the screen when it began.
 
     Ordinary absences are returned as they are, carrying what was in front of the
-    user (for the dialog's "call/video" button). ``seen`` holds (start, end)
-    pairs of answered periods.
+    user (for the dialog's "call/video" button) unless a pattern already knows it.
+    ``seen`` holds (start, end) pairs of answered periods.
     """
     gaps = sorted(gaps, key=lambda g: g.timestamp)
     if not detection.enabled:
@@ -330,8 +333,9 @@ def group_passive_gaps(
     result: list[aw_core.Event] = []
     for gap in gaps:
         sighting = classify_gap(gap, window_events, web_events, detection)
-        if sighting is None:
-            context = gap_context(gap, window_events, web_events)
+        if sighting is None or gap.duration > MAX_HOLD:
+            # Nothing to teach about a window a pattern already recognises.
+            context = gap_context(gap, window_events, web_events) if sighting is None else None
             result.append(aw_core.Event(None, gap.timestamp, gap.duration, {**gap.data, _CONTEXT: context}))
             continue
         part = aw_core.Event(None, gap.timestamp, gap.duration, {**public_data(gap.data), PASSIVE_KEY: sighting.title})

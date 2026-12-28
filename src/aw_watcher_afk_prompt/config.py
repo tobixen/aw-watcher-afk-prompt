@@ -117,7 +117,12 @@ min_active = 0
 # activity]; the expression is searched for case-insensitively. The dialog about
 # the current absence waits while the activity goes on (at most 90 minutes),
 # and its absences are then asked about once, with the suggested activity filled
-# in. Each absence is still posted on its own. An empty list turns this off.
+# in. Each absence is still posted on its own. An absence of more than 90
+# minutes is never taken as part of the activity: the film may have ended and
+# you gone to bed. An empty list turns this off.
+#
+# The suggested activities below are single words, as answers may be read as
+# space-separated keywords.
 #
 # The dialog's "Call/video" button adds a pattern for a window these don't know,
 # kept in passive_patterns.json next to abbreviations.json.
@@ -130,16 +135,16 @@ min_active = 0
 #
 # while in a call.
 passive_patterns = [
-    ['[|] Jitsi Meet', "video call"],
-    ['^Meet [-–] ', "video call"],
-    ['^Zoom (Meeting|Webinar)', "video call"],
-    ['^(Meeting|Call) (with|in) .*[|] Microsoft Teams', "video call"],
-    ['huddle.*slack', "video call"],
-    ['^(mplayer|mpv|vlc)$', "watching video"],
-    [' - (mpv|VLC media player)$', "watching video"],
-    ['(mplayer|mpv) [^ ]', "watching video"],
-    [' - YouTube\\b', "watching video"],
-    ['^Netflix\\b|netflix[.]com/watch', "watching video"],
+    ['[|] Jitsi Meet', "video-call"],
+    ['^Meet [-–] ', "video-call"],
+    ['^Zoom (Meeting|Webinar)', "video-call"],
+    ['^(Meeting|Call) (with|in) .*[|] Microsoft Teams', "video-call"],
+    ['huddle.*slack', "video-call"],
+    ['^(mplayer|mpv|vlc)$', "watching-video"],
+    [' - (mpv|VLC media player)$', "watching-video"],
+    ['^(mplayer|mpv) [^ ]', "watching-video"],
+    [' - YouTube\\b', "watching-video"],
+    ['^Netflix\\b|netflix[.]com/watch', "watching-video"],
 ]
 
 # Absences in the same kind of activity at most this many minutes apart are

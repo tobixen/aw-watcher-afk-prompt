@@ -19,6 +19,7 @@ import aw_watcher_afk_prompt.__main__ as main
 from aw_watcher_afk_prompt.config import DEFAULT_CONFIG
 from aw_watcher_afk_prompt.core import DATA_KEY, AWAfkPromptClient, AWAfkPromptState
 from aw_watcher_afk_prompt.passive import (
+    DEFAULT_ACTIVITY,
     MAX_HOLD,
     PASSIVE_KEY,
     LearnedPatterns,
@@ -27,6 +28,7 @@ from aw_watcher_afk_prompt.passive import (
     Sighting,
     classify_gap,
     clip_to_parts,
+    context_of,
     group_passive_gaps,
     ongoing_sighting,
     parts_of,
@@ -99,7 +101,7 @@ def _end(event: aw_core.Event) -> datetime.datetime:
 def test_default_patterns_recognise_calls(texts: tuple[str, ...]) -> None:
     pattern = _default().match(*texts)
     assert pattern is not None
-    assert pattern.activity == "video call"
+    assert pattern.activity == "video-call"
 
 
 @pytest.mark.parametrize(
@@ -108,8 +110,7 @@ def test_default_patterns_recognise_calls(texts: tuple[str, ...]) -> None:
         ("MPlayer", "MPlayer"),  # (title, app), as the window watcher reports it
         ("Planes - Fire and Rescue.mp4 - mpv", "mpv"),
         ("film.mkv - VLC media player", "vlc"),
-        ("tobias@host:~/media/video$ mplayer Planes\\ -\\ Fire.mp4", "foot"),  # played from a terminal
-        ("user@host:~/media/video/Season 01mplayer Skimmer\\ -\\ s01e08.m4v", "foot"),  # prompt glued to it
+        ("mplayer Planes\\ -\\ Fire.mp4", "foot"),  # a terminal titled after the command running in it
         ("Beethoven 9 - YouTube - Chromium", "org.chromium.Chromium"),
         ("Beethoven 9 - YouTube", "https://www.youtube.com/watch?v=x"),  # a browser tab: (title, url)
         ("Netflix - Chromium", "org.chromium.Chromium"),
@@ -118,7 +119,7 @@ def test_default_patterns_recognise_calls(texts: tuple[str, ...]) -> None:
 def test_default_patterns_recognise_media_players(texts: tuple[str, ...]) -> None:
     pattern = _default().match(*texts)
     assert pattern is not None
-    assert pattern.activity == "watching video"
+    assert pattern.activity == "watching-video"
 
 
 @pytest.mark.parametrize(
@@ -150,7 +151,7 @@ def test_no_patterns_disables_detection() -> None:
 
 def test_a_broken_pattern_is_skipped_not_fatal(caplog: pytest.LogCaptureFixture) -> None:
     detection = PassiveDetection.from_config(
-        [["([unclosed", "video call"], ["Jitsi Meet", "video call"]], merge_minutes=15, call_activity="ask"
+        [["([unclosed", "video-call"], ["Jitsi Meet", "video-call"]], merge_minutes=15, call_activity="ask"
     )
     assert detection.match(JITSI) is not None
     assert "([unclosed" in caplog.text
@@ -159,7 +160,7 @@ def test_a_broken_pattern_is_skipped_not_fatal(caplog: pytest.LogCaptureFixture)
 @pytest.mark.parametrize("empty", ["", "   "])
 def test_an_empty_pattern_matches_nothing(empty: str, caplog: pytest.LogCaptureFixture) -> None:
     # re.compile("") matches every string: every absence would be a call.
-    detection = PassiveDetection.from_config([[empty, "video call"]], merge_minutes=15, call_activity="ask")
+    detection = PassiveDetection.from_config([[empty, "video-call"]], merge_minutes=15, call_activity="ask")
     assert not detection.enabled
     assert detection.match("meeting-notes.md - GNU Emacs") is None
     assert "empty" in caplog.text
@@ -171,7 +172,7 @@ def test_call_activity_log_posts_unasked() -> None:
 
 
 def test_unknown_call_activity_falls_back_to_asking(caplog: pytest.LogCaptureFixture) -> None:
-    assert _default(call_activity="video call").ask
+    assert _default(call_activity="video-call").ask
     assert "call_activity" in caplog.text
 
 
@@ -191,7 +192,49 @@ def test_gap_in_a_call_window_is_a_call() -> None:
     # The window watcher goes quiet while AFK: the window focused when the
     # absence began is what was going on.
     windows = [_window(0, 300, "terminal"), _window(300, 300, JITSI)]
-    assert classify_gap(_gap(600, 400), windows, [], _default()) == Sighting(JITSI, "video call")
+    assert classify_gap(_gap(600, 400), windows, [], _default()) == Sighting(JITSI, "video-call")
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "user@host:~/media/video$ mplayer Planes\\ -\\ Fire.mp4",
+        "user@host:~/media/video/Season 01mplayer Skimmer\\ -\\ s01e08.m4v",
+    ],
+)
+def test_a_shell_prompt_naming_the_last_command_is_not_a_film(title: str) -> None:
+    # Such a title is set by the prompt, so the player has exited; the terminal
+    # keeps it until the next command, for days if need be.
+    assert _default().match(title, "foot") is None
+
+
+def test_the_night_after_a_film_is_not_part_of_the_film() -> None:
+    # Observed: the film ended, the lid was closed seconds later, and the ten
+    # hours until the next morning counted as more of the film.
+    windows = [_window(0, 600, "MPlayer", app="MPlayer"), _window(1000, 100, "MPlayer", app="MPlayer")]
+    film, night = _gap(600, 400), _gap(1103, 36559)
+    groups = _group([film, night], windows)
+    assert [(g.timestamp, g.duration) for g in groups] == [(g.timestamp, g.duration) for g in (film, night)]
+    assert [suggestion_of(g) for g in groups] == ["watching-video", None]
+    assert PASSIVE_KEY not in groups[1].data
+
+
+def test_an_absence_as_long_as_the_hold_limit_still_counts() -> None:
+    windows = [_window(0, 600, "MPlayer", app="MPlayer")]
+    (group,) = _group([_gap(600, MAX_HOLD.total_seconds())], windows)
+    assert suggestion_of(group) == "watching-video"
+
+
+def test_a_long_absence_in_a_known_player_offers_no_pattern_to_learn() -> None:
+    (gap,) = _group([_gap(600, MAX_HOLD.total_seconds() + 60)], [_window(0, 600, "film.mkv - mpv", app="mpv")])
+    assert suggestion_of(gap) is None
+    assert suggest_pattern(context_of(gap)) == ""
+
+
+def test_default_suggestions_are_single_keywords() -> None:
+    # Answers may be read as space-separated keywords, e.g. as Timewarrior tags.
+    assert all(len(p.activity.split()) == 1 for p in _default().patterns)
+    assert len(DEFAULT_ACTIVITY.split()) == 1
 
 
 def test_gap_in_another_window_is_not_a_call() -> None:
@@ -203,22 +246,22 @@ def test_a_glance_away_from_the_call_does_not_end_it() -> None:
     # A look at the chat just before sitting back to listen: the call window
     # was in focus a minute earlier.
     windows = [_window(0, 540, JITSI), _window(540, 60, "Slack | #ops | Acme")]
-    assert classify_gap(_gap(600, 400), windows, [], _default()) == Sighting(JITSI, "video call")
+    assert classify_gap(_gap(600, 400), windows, [], _default()) == Sighting(JITSI, "video-call")
 
 
 def test_the_window_in_focus_wins_over_blips_with_the_same_timestamp() -> None:
     # Observed: zero-length events of other windows logged at the very moment
     # of the one that then stayed in focus until the absence began.
     windows = [_window(300, 300, JITSI), _window(300, 0, "notes.md - GNU Emacs", app="emacs")]
-    assert classify_gap(_gap(600, 400), windows, [], _default(glance_seconds=0)) == Sighting(JITSI, "video call")
+    assert classify_gap(_gap(600, 400), windows, [], _default(glance_seconds=0)) == Sighting(JITSI, "video-call")
     windows.reverse()
-    assert classify_gap(_gap(600, 400), windows, [], _default(glance_seconds=0)) == Sighting(JITSI, "video call")
+    assert classify_gap(_gap(600, 400), windows, [], _default(glance_seconds=0)) == Sighting(JITSI, "video-call")
 
 
 def test_call_window_reported_during_the_gap_counts() -> None:
     # Window watchers that keep reporting while AFK (aw-watcher-window on X11).
     windows = [_window(0, 600, "terminal"), _window(700, 300, JITSI)]
-    assert classify_gap(_gap(600, 400), windows, [], _default()) == Sighting(JITSI, "video call")
+    assert classify_gap(_gap(600, 400), windows, [], _default()) == Sighting(JITSI, "video-call")
 
 
 def test_call_window_after_the_gap_does_not_count() -> None:
@@ -234,7 +277,7 @@ def test_an_audible_call_tab_counts_while_another_window_is_focused() -> None:
         _tab(0, 900, JITSI_TAB, "https://meet.jit.si/weekly", audible=False),
         _tab(900, 700, JITSI_TAB, "https://meet.jit.si/weekly", audible=True),
     ]
-    assert classify_gap(_gap(1200, 400), windows, tabs, _default()) == Sighting(JITSI_TAB, "video call")
+    assert classify_gap(_gap(1200, 400), windows, tabs, _default()) == Sighting(JITSI_TAB, "video-call")
 
 
 def test_a_silent_tab_in_an_unfocused_browser_does_not_count() -> None:
@@ -277,7 +320,7 @@ def test_absences_of_one_call_are_asked_about_once_but_kept_apart() -> None:
     assert group.timestamp == _at(600)
     assert _end(group) == _at(2320)
     assert group.data[PASSIVE_KEY] == JITSI
-    assert suggestion_of(group) == "video call"
+    assert suggestion_of(group) == "video-call"
     # Only the away time is posted: the not-afk minutes between stay out.
     assert [(p.timestamp, _end(p)) for p in parts_of(group)] == [
         (_at(600), _at(1000)),
@@ -361,7 +404,7 @@ def test_learned_patterns_are_stored_and_read_back(tmp_path: Path) -> None:
 def test_a_bad_learned_pattern_is_refused(tmp_path: Path, bad: str) -> None:
     store = LearnedPatterns(tmp_path / "passive_patterns.json")
     with pytest.raises(ValueError):
-        store.add(bad, "video call")
+        store.add(bad, "video-call")
     assert store.load() == {}
 
 
@@ -383,9 +426,9 @@ def test_split_lines_start_one_line_per_absence() -> None:
     _, windows = _call_morning()
     (group,) = _group([_gap(600, 400), _gap(1060, 500), _gap(1620, 700)], windows)
     assert split_lines(group) == [
-        ("video call", _at(600), _at(1060)),
-        ("video call", _at(1060), _at(1620)),
-        ("video call", _at(1620), _at(2320)),
+        ("video-call", _at(600), _at(1060)),
+        ("video-call", _at(1060), _at(1620)),
+        ("video-call", _at(1620), _at(2320)),
     ]
 
 
@@ -501,7 +544,7 @@ def test_unasked_post_is_no_evidence_that_someone_is_here() -> None:
     afk, windows = _call_morning()
     client = _client(afk, windows, _default())
     (group,) = _scan(client)
-    client.post_event(group, "video call", answered=False)
+    client.post_event(group, "video-call", answered=False)
     assert client.last_answer_at is None
     assert len(_posted(client)) == 3
 
@@ -532,7 +575,7 @@ def _ongoing(windows, tabs=None, user_afk=False):
 
 
 def test_ongoing_while_the_call_window_is_focused() -> None:
-    assert _ongoing([_ago(5, 60, title=JITSI, app="chromium")]) == Sighting(JITSI, "video call")
+    assert _ongoing([_ago(5, 60, title=JITSI, app="chromium")]) == Sighting(JITSI, "video-call")
 
 
 def test_not_ongoing_in_another_window() -> None:
@@ -541,7 +584,7 @@ def test_not_ongoing_in_another_window() -> None:
 
 def test_ongoing_after_a_glance_at_another_window() -> None:
     windows = [_ago(70, 600, title=JITSI, app="chromium"), _ago(5, 65, title="Slack | #ops", app="slack")]
-    assert _ongoing(windows) == Sighting(JITSI, "video call")
+    assert _ongoing(windows) == Sighting(JITSI, "video-call")
 
 
 def test_over_once_the_call_window_has_been_left_for_a_while() -> None:
@@ -552,7 +595,7 @@ def test_over_once_the_call_window_has_been_left_for_a_while() -> None:
 def test_ongoing_while_away_from_the_keyboard_in_it() -> None:
     # The window watcher stops reporting while AFK; the call window is still the
     # last one it saw.
-    assert _ongoing([_ago(1200, 60, title=JITSI, app="chromium")], user_afk=True) == Sighting(JITSI, "video call")
+    assert _ongoing([_ago(1200, 60, title=JITSI, app="chromium")], user_afk=True) == Sighting(JITSI, "video-call")
 
 
 def test_a_silent_window_watcher_proves_nothing_while_the_user_is_here() -> None:
@@ -572,7 +615,7 @@ def test_ongoing_while_an_unfocused_call_tab_is_audible() -> None:
             _ago(5, 295, title=JITSI_TAB, url="https://meet.jit.si/w", audible=False),
         ]
     }
-    assert _ongoing(windows, tabs) == Sighting(JITSI_TAB, "video call")
+    assert _ongoing(windows, tabs) == Sighting(JITSI_TAB, "video-call")
 
 
 def test_not_ongoing_once_the_browser_stops_reporting() -> None:
@@ -601,10 +644,10 @@ def test_client_reports_no_activity_without_detection() -> None:
 
 def _passive_group(start: datetime.datetime, end: datetime.datetime) -> aw_core.Event:
     part = aw_core.Event(None, start, end - start, {PASSIVE_KEY: JITSI})
-    return aw_core.Event(None, start, end - start, {PASSIVE_KEY: JITSI, "_suggestion": "video call", "_parts": [part]})
+    return aw_core.Event(None, start, end - start, {PASSIVE_KEY: JITSI, "_suggestion": "video-call", "_parts": [part]})
 
 
-def _hold(sighting=Sighting(JITSI, "video call")) -> PassiveHold:
+def _hold(sighting=Sighting(JITSI, "video-call")) -> PassiveHold:
     return PassiveHold(sighting, NOW)
 
 
@@ -619,7 +662,7 @@ def test_the_calls_absences_wait_while_the_user_talks_in_it() -> None:
 
 def test_a_film_is_not_held_by_a_call() -> None:
     film = _passive_group(NOW - datetime.timedelta(minutes=30), NOW - datetime.timedelta(minutes=2))
-    film.data["_suggestion"] = "watching video"
+    film.data["_suggestion"] = "watching-video"
     assert not _hold().holds(film)
 
 
@@ -659,7 +702,7 @@ def _call_group() -> aw_core.Event:
         aw_core.Event(None, ts + datetime.timedelta(minutes=12), datetime.timedelta(minutes=20), {PASSIVE_KEY: JITSI}),
     ]
     return aw_core.Event(
-        None, ts, datetime.timedelta(minutes=32), {PASSIVE_KEY: JITSI, "_suggestion": "video call", "_parts": parts}
+        None, ts, datetime.timedelta(minutes=32), {PASSIVE_KEY: JITSI, "_suggestion": "video-call", "_parts": parts}
     )
 
 
@@ -669,7 +712,7 @@ def _fake_state(call_activity: str = "ask") -> SimpleNamespace:
         post_event=MagicMock(),
         post_split_events=MagicMock(),
         passive=PassiveDetection.from_config(
-            [["Jitsi Meet", "video call"]], merge_minutes=15, call_activity=call_activity
+            [["Jitsi Meet", "video-call"]], merge_minutes=15, call_activity=call_activity
         ),
         learn_passive=MagicMock(return_value=None),
     )
@@ -685,8 +728,8 @@ def test_prompt_suggests_the_patterns_activity(monkeypatch: pytest.MonkeyPatch) 
     seen = {}
     monkeypatch.setattr(main.aw_dialog, "ask_string", lambda *a, **k: seen.update(k) or "standup")
     main.prompt(_call_group(), [])
-    assert seen["initial_value"] == "video call"
-    assert [line.description for line in seen["split_lines"]] == ["video call", "video call"]
+    assert seen["initial_value"] == "video-call"
+    assert [line.description for line in seen["split_lines"]] == ["video-call", "video-call"]
 
 
 def test_an_ordinary_prompt_offers_to_learn_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -720,7 +763,7 @@ def test_call_is_logged_unasked_with_call_activity_log(monkeypatch: pytest.Monke
     main._process_events(state, [_call_group(), ordinary], context="test")
     assert asked == [ordinary]
     calls = state.post_event.call_args_list
-    assert [c.args[1] for c in calls] == ["video call", "lunch"]
+    assert [c.args[1] for c in calls] == ["video-call", "lunch"]
     # Nobody typed the call's answer: it is no evidence of presence.
     assert calls[0].kwargs == {"answered": False}
 
@@ -779,7 +822,7 @@ def test_minutes_in_another_window_are_not_a_glance() -> None:
 
 def test_the_glance_is_configurable() -> None:
     windows = [_window(0, 300, JITSI), _window(300, 240, "notes.md - GNU Emacs", app="emacs")]
-    assert classify_gap(_gap(540, 1800), windows, [], _default(glance_seconds=300)) == Sighting(JITSI, "video call")
+    assert classify_gap(_gap(540, 1800), windows, [], _default(glance_seconds=300)) == Sighting(JITSI, "video-call")
 
 
 def test_the_default_glance_is_in_the_config() -> None:
@@ -789,7 +832,7 @@ def test_the_default_glance_is_in_the_config() -> None:
 @pytest.mark.parametrize("regex", ["zoom|", ".*", "^", "x?", "  "])
 def test_a_pattern_matching_everything_is_refused(regex) -> None:
     with pytest.raises(ValueError):
-        PassiveDetection().with_pattern(regex, "video call")
+        PassiveDetection().with_pattern(regex, "video-call")
 
 
 @pytest.mark.parametrize("app", ["firefox", "Chromium", "google-chrome", "foot", "kitty", "gnome-terminal-server"])
@@ -804,7 +847,7 @@ def test_an_applications_name_is_suggested_for_other_applications() -> None:
 
 @pytest.mark.parametrize(
     "patterns",
-    [[["zoom", 1]], ["ab"], "zoom", [[None, "video call"]], [["zoom", "video call", "x"]]],
+    [[["zoom", 1]], ["ab"], "zoom", [[None, "video-call"]], [["zoom", "video-call", "x"]]],
 )
 def test_malformed_patterns_are_skipped_not_misread(patterns) -> None:
     detection = PassiveDetection.from_config(patterns, 15, "ask")
@@ -812,7 +855,7 @@ def test_malformed_patterns_are_skipped_not_misread(patterns) -> None:
 
 
 def test_a_good_pattern_survives_a_bad_neighbour() -> None:
-    detection = PassiveDetection.from_config([["zoom", 1], ["jitsi", "video call"]], 15, "ask")
+    detection = PassiveDetection.from_config([["zoom", 1], ["jitsi", "video-call"]], 15, "ask")
     assert [p.regex.pattern for p in detection.patterns] == ["jitsi"]
 
 
@@ -822,7 +865,7 @@ def test_a_negative_merge_falls_back_to_the_default() -> None:
 
 def test_learned_patterns_survive_an_interrupted_write(tmp_path, monkeypatch) -> None:
     learned = LearnedPatterns(tmp_path / "passive_patterns.json")
-    learned.add("meet\\.example\\.com", "video call")
+    learned.add("meet\\.example\\.com", "video-call")
 
     def broken_dump(obj, f, **kwargs) -> None:  # noqa: ARG001
         f.write('{"half')
@@ -830,7 +873,7 @@ def test_learned_patterns_survive_an_interrupted_write(tmp_path, monkeypatch) ->
 
     monkeypatch.setattr(json, "dump", broken_dump)
     with pytest.raises(OSError):
-        learned.add("chat\\.example\\.com", "video call")
+        learned.add("chat\\.example\\.com", "video-call")
     monkeypatch.undo()
-    assert learned.load() == {"meet\\.example\\.com": "video call"}
+    assert learned.load() == {"meet\\.example\\.com": "video-call"}
     assert [p.name for p in tmp_path.iterdir()] == ["passive_patterns.json"]
