@@ -56,6 +56,10 @@ _CALL_ACTIVITY_CHOICES = ("ask", "log")
 DEFAULT_MERGE = datetime.timedelta(minutes=15)
 DEFAULT_GLANCE = datetime.timedelta(seconds=90)
 
+# How long after an absence began a window may come into focus and still have been
+# opened by the user: the last touch is often what starts the film.
+OPENED_WITHIN = datetime.timedelta(seconds=90)
+
 # How long a quiet window watcher still means nothing (default presence_timeout).
 DEFAULT_PRESENCE = datetime.timedelta(minutes=5)
 
@@ -225,8 +229,10 @@ def classify_gap(
       was last reported more than ``presence`` before: then the watcher had died;
     - a matching window left at most ``detection.glance`` before: a look at the
       chat just before sitting back to listen does not end a call;
-    - a matching window reported during the gap (watchers that keep reporting
-      while AFK, as on X11);
+    - a matching window that came into focus at most OPENED_WITHIN into the
+      gap: a film started just before sitting back. One appearing later (window
+      watchers keep reporting while AFK on X11) was not opened by the user: a
+      call ringing during lunch;
     - a matching browser tab heard during the gap: the browser extension reports
       the active tab whether the browser is in focus or not, but a tab in an
       unfocused browser only counts while it makes a sound (``audible``), or a
@@ -243,7 +249,8 @@ def classify_gap(
             break
         if sighting := window_sighting(window, detection):
             return sighting
-    for window in sorted((w for w in window_events if start < w.timestamp < end), key=lambda w: w.timestamp):
+    opened = (w for w in window_events if start < w.timestamp < end and w.timestamp <= start + OPENED_WITHIN)
+    for window in sorted(opened, key=lambda w: w.timestamp):
         if sighting := window_sighting(window, detection):
             return sighting
     for tab in sorted(web_events, key=lambda t: t.timestamp):

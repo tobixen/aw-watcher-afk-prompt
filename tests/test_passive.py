@@ -260,8 +260,21 @@ def test_the_window_in_focus_wins_over_blips_with_the_same_timestamp() -> None:
 
 def test_call_window_reported_during_the_gap_counts() -> None:
     # Window watchers that keep reporting while AFK (aw-watcher-window on X11).
-    windows = [_window(0, 600, "terminal"), _window(700, 300, JITSI)]
+    windows = [_window(0, 600, "terminal"), _window(650, 350, JITSI)]
     assert classify_gap(_gap(600, 400), windows, [], _default()) == Sighting(JITSI, "video-call")
+
+
+def test_a_call_ringing_during_an_absence_does_not_make_it_a_call() -> None:
+    # On X11 the window watcher keeps reporting: a call nobody answered pops up
+    # ten minutes into lunch.
+    windows = [_window(0, 600, "terminal"), _window(1200, 40, JITSI), _window(1240, 1000, "terminal")]
+    assert classify_gap(_gap(600, 1800), windows, [], _default()) is None
+
+
+def test_a_player_opened_just_after_sitting_back_counts_without_glances() -> None:
+    windows = [_window(0, 600, "terminal"), _window(603, 300, "film.mkv - mpv", app="mpv")]
+    sighting = classify_gap(_gap(600, 400), windows, [], _default(glance_seconds=0))
+    assert sighting == Sighting("film.mkv - mpv", "watching-video")
 
 
 def test_a_window_left_long_before_the_absence_says_nothing_about_it() -> None:

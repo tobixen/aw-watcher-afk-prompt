@@ -27,6 +27,12 @@ This document tracks planned improvements, known issues, and future work for the
     something touching the machine at least every 90 minutes, each piece
     passes and all are grouped into one prompt. Limiting the whole group
     would also break up a genuine evening of films or a long call.
+- [ ] A tab that starts playing while you are away makes a film of the absence
+  - A window has to come into focus within 90 seconds of the start of an
+    absence to count, but an audible browser tab counts whenever it is heard: a
+    video that plays by itself, or a call ringing in the browser. The same
+    limit would lose real calls in a background tab, whose sound comes and
+    goes.
 - [ ] Multi-monitor placement under Wayland
   - The dialogs open centred on the monitor holding the mouse pointer, but
     under Wayland the pointer position comes from XWayland, which only learns
