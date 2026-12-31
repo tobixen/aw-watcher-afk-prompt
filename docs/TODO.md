@@ -77,6 +77,10 @@ This document tracks planned improvements, known issues, and future work for the
     (core.py) copies its `_get`/`_post`/`_delete` to add one
   - aw-client is unpinned, so if those methods change upstream the copy quietly
     diverges
+  - Upstream has it since 2026-12-27 (https://github.com/ActivityWatch/aw-client/pull/140,
+    `request_timeout`), but not in a release yet: 0.5.15 is the latest. With the next one:
+    require it in pyproject.toml, pass `request_timeout` and drop the class. Upstream takes
+    one number for connect and read, while ours is (5, 20) seconds.
 - [x] Start time and duration are applied on commit, not per keystroke
   - A half-typed value was parsed, logged at WARNING when it failed and
     applied when it parsed, rewriting the fields while they were typed in.
