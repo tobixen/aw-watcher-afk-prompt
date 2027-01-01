@@ -39,8 +39,9 @@ This document tracks planned improvements, known issues, and future work for the
   - Untested whether compositors honour the requested position at all for
     XWayland dialogs.
 - [ ] Warning boxes still centre on the whole X screen
-  - The "Server Unreachable" box (`show_warning`) is a `tk_messageBox`, which
-    Tk places itself, so with several monitors it can still land on a seam.
+  - The "No AFK data" box (`show_warning`) and the error boxes are
+    `tk_messageBox`es, which Tk places itself, so with several monitors they
+    can still land on a seam.
 
 ## Medium Priority
 

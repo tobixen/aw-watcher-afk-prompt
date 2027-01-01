@@ -105,6 +105,50 @@ def show_warning(title: str, message: str) -> None:
         flush_closed_windows(root)
 
 
+class OutageDialog(PointerMonitorPlacement, simpledialog.Dialog):
+    """A warning that closes by itself once ``is_over`` returns True.
+
+    The polling loop stands still while a dialog is open, so one that only a
+    click can close keeps the watcher down long after the outage.
+    """
+
+    POLL_INTERVAL_MS = 10_000
+
+    def __init__(self, title: str, message: str, is_over: Callable[[], bool]) -> None:
+        self.message = message
+        self.is_over = is_over
+        super().__init__(get_root(), title)
+
+    def body(self, master):
+        ttk.Label(master, text=self.message, justify=tk.LEFT, wraplength=400).grid(padx=10, pady=10)
+        self._poll_timer = self.after(self.POLL_INTERVAL_MS, self._poll)
+
+    def buttonbox(self):
+        button = ttk.Button(self, text="OK", command=self.ok, default=tk.ACTIVE)
+        button.pack(pady=(0, 10))
+        self.bind("<Return>", self.ok)
+        self.bind("<Escape>", self.cancel)
+
+    def _poll(self) -> None:
+        if self.is_over():
+            self.cancel()
+        else:
+            self._poll_timer = self.after(self.POLL_INTERVAL_MS, self._poll)
+
+    def destroy(self) -> None:
+        self.after_cancel(self._poll_timer)
+        super().destroy()
+
+
+def show_outage_warning(title: str, message: str, is_over: Callable[[], bool]) -> None:
+    """Like show_warning, but the box also closes once ``is_over`` returns True."""
+    root = get_root()
+    try:
+        OutageDialog(title, message, is_over)
+    finally:
+        flush_closed_windows(root)
+
+
 def __getattr__(name: str):
     """Keep the historical module-level ``dialog.root`` working, lazily."""
     if name == "root":

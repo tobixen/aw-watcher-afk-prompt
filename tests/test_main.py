@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import aw_core
 import pytest
+import requests
 
 import aw_watcher_afk_prompt.__main__ as main
 from aw_watcher_afk_prompt.utils import WARNING_SYMBOL
@@ -177,7 +178,7 @@ class TestProcessEvents:
             return "x"
 
         def failing_rescan():
-            raise main.ConnectionError("server down")
+            raise requests.exceptions.ConnectionError("server down")
 
         monkeypatch.setattr(main, "prompt", fake_prompt)
 
@@ -588,7 +589,7 @@ class TestLiveRefresh:
         """A server hiccup must not blank out or fake the queue count."""
 
         def failing_rescan():
-            raise main.ConnectionError("server down")
+            raise requests.exceptions.ConnectionError("server down")
 
         refresh = main._make_refresh(_event(10), answered=0, stale_minutes=15.0, rescan=failing_rescan)
 
@@ -797,7 +798,7 @@ class TestOngoingDialogQueue:
             try:
                 return next(calls)
             except StopIteration:
-                raise main.ConnectionError("server down")
+                raise requests.exceptions.ConnectionError("server down")
 
         monkeypatch.setattr(main, "_deep_scan", scan)
         monkeypatch.setattr(main, "_post_ongoing_response", lambda *a, **k: None)

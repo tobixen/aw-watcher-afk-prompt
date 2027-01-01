@@ -2,8 +2,10 @@
 import argparse
 import datetime
 import faulthandler
+import itertools
 import locale
 import signal
+import socket
 import time
 from collections.abc import Callable, Iterable
 from tkinter import messagebox
@@ -12,7 +14,7 @@ from typing import NamedTuple
 import aw_core
 from aw_client.client import ActivityWatchClient
 from aw_core.log import setup_logging
-from requests.exceptions import ConnectionError, HTTPError, Timeout
+from requests.exceptions import HTTPError, JSONDecodeError, RequestException
 
 import aw_watcher_afk_prompt.dialog as aw_dialog
 from aw_watcher_afk_prompt._version import __version__
@@ -57,8 +59,15 @@ _SAME_PERIOD_TOLERANCE_SECONDS = 5.0
 _COMPLETED_PERIOD_START_SLACK = datetime.timedelta(minutes=10)
 
 # What "the server is in trouble" looks like from here. A timeout belongs with the
-# rest: it is what a stalled request turns into now that requests have one.
-SERVER_ERRORS = (ConnectionError, HTTPError, Timeout)
+# rest: it is what a stalled request turns into now that requests have one. So does
+# an answer cut short by the server going down.
+SERVER_ERRORS = (RequestException,)
+
+# Seconds between attempts to reach the server at startup
+CONNECT_RETRY_INTERVAL = 10
+
+# How long the server may be unreachable before a box says so
+OUTAGE_WARNING_SECONDS = 300
 
 
 def enable_stack_dumps() -> None:
@@ -402,7 +411,7 @@ def _deep_scan(state: AWAfkPromptClient, args, while_afk: bool = False) -> list[
     """Run the full backfill-depth (e.g. 24h) lookup and return unfilled AFK periods.
 
     Uses a time-bounded fetch (``start_time``) so stale events from inactive
-    buckets don't hide real gaps. Raises ConnectionError/HTTPError on server
+    buckets don't hide real gaps. Raises one of SERVER_ERRORS on server
     trouble so the caller can decide how to react.
 
     ``while_afk=True`` is for the still-AFK path: the scan then returns earlier
@@ -788,12 +797,18 @@ def get_state_retries(
     presence_timeout: float = 300,
     passive: PassiveDetection | None = None,
     learned_patterns: LearnedPatterns | None = None,
+    attempts: int | None = 10,
 ) -> AWAfkPromptClient:
     """When the computer is starting up sometimes the aw-server is not ready for requests yet.
 
-    So we sit and retry for a while before giving up.
+    So we sit and retry, for ever when ``attempts`` is None: giving up puts an
+    error box on the screen, and until someone clicks it nothing restarts us.
+    After five minutes a box tells about it, which closes when the server is back.
+    Errors that waiting does not cure are raised at once.
     """
-    for _ in range(10):
+    started = time.monotonic()
+    warned = False
+    for attempt in itertools.count(1):
         try:
             # This works because the constructor of AWAfkPromptState tries to get bucket names.
             # If it didn't we'd need to do something else here.
@@ -806,10 +821,60 @@ def get_state_retries(
                 passive=passive,
                 learned_patterns=learned_patterns,
             )
-        except SERVER_ERRORS:
-            logger.exception("Cannot connect to client.")
-            time.sleep(10)  # 10 * 10 = wait for 100s before giving up.
-    raise AWAfkPromptError("Could not get a connection to the server.")
+        except SERVER_ERRORS as e:
+            if _never_passes(e):
+                raise
+            # Once at WARNING, then quietly: an outage may last for hours.
+            log = logger.warning if attempt == 1 else logger.debug
+            log(f"Cannot reach the server, retrying every {CONNECT_RETRY_INTERVAL}s: {e}")
+        if attempts is not None and attempt >= attempts:
+            raise AWAfkPromptError("Could not get a connection to the server.")
+        if attempts is None and not warned and time.monotonic() - started >= OUTAGE_WARNING_SECONDS:
+            warned = True
+            _warn_server_unreachable(client, time.monotonic() - started)
+            continue
+        time.sleep(CONNECT_RETRY_INTERVAL)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _never_passes(error: BaseException) -> bool:
+    """Whether a server error comes from the configuration rather than an outage.
+
+    That is a malformed address, a host name that does not exist (as opposed to
+    a name server that does not answer), or a request the server refuses.
+    """
+    if isinstance(error, HTTPError) and error.response is not None:
+        return 400 <= error.response.status_code < 500
+    if isinstance(error, ValueError) and not isinstance(error, JSONDecodeError):
+        return True  # InvalidURL, MissingSchema, InvalidSchema
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, socket.gaierror):
+            return cause.errno == socket.EAI_NONAME
+        cause = cause.__cause__ or cause.__context__
+    return False
+
+
+def _server_answers(client: ActivityWatchClientWithTimeout) -> bool:
+    """Whether waiting is over: the server is back, or never will be."""
+    try:
+        client.get_info()
+    except SERVER_ERRORS as e:
+        return _never_passes(e)
+    return True
+
+
+def _warn_server_unreachable(client: ActivityWatchClientWithTimeout, seconds: float) -> None:
+    logger.error(f"Server has been unreachable for {int(seconds // 60)} minutes")
+    aw_dialog.show_outage_warning(
+        "AW Watcher AFK Prompt: Server Unreachable",
+        "The ActivityWatch server has been unreachable for over "
+        "5 minutes.\n\n"
+        "AFK periods during this time will not be tracked.\n\n"
+        "Please check if aw-server is running. This message goes "
+        "away when it is back.",
+        lambda: _server_answers(client),
+    )
 
 
 def use_user_time_locale() -> None:
@@ -1124,6 +1189,7 @@ def main() -> None:
                     glance_seconds=args.call_glance,
                 ),
                 learned_patterns=learned,
+                attempts=10 if args.backfill_only else None,
             )
             logger.info("Successfully connected to the server.")
 
@@ -1272,16 +1338,9 @@ def main() -> None:
                     else:
                         logger.debug(f"Server still unreachable: {e}")
                     down_duration = time.monotonic() - server_down_since
-                    if down_duration >= 300 and not server_down_notified:
+                    if down_duration >= OUTAGE_WARNING_SECONDS and not server_down_notified:
                         server_down_notified = True
-                        logger.error(f"Server has been unreachable for {int(down_duration // 60)} minutes")
-                        aw_dialog.show_warning(
-                            "AW Watcher AFK Prompt: Server Unreachable",
-                            "The ActivityWatch server has been unreachable for over "
-                            "5 minutes.\n\n"
-                            "AFK periods during this time will not be tracked.\n\n"
-                            "Please check if aw-server is running.",
-                        )
+                        _warn_server_unreachable(client, down_duration)
                 time.sleep(args.frequency)
     except Exception as e:
         messagebox.showerror("AW Watcher AFK Prompt: Error", f"An unhandled exception occurred: {e}")
